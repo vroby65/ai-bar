@@ -389,6 +389,51 @@ class ScreenRecordingTests(unittest.TestCase):
         self.window._show_error.assert_called_once()
 
 
+class FilesystemSyncTests(unittest.TestCase):
+    def setUp(self):
+        self.window = AiBarWindow.__new__(AiBarWindow)
+        Gtk.Window.__init__(self.window)
+        self.window._show_error = Mock()
+        self.button = Gtk.Button(label="Sync")
+        self.addCleanup(self.window.destroy)
+        self.addCleanup(self.button.destroy)
+
+    @patch("ai_bar.app.Gio.Subprocess.new")
+    def test_sync_dialog_stays_open_until_the_command_finishes(self, spawn):
+        self.window._sync_filesystems(self.button)
+
+        spawn.assert_called_once_with(["sync"], Gio.SubprocessFlags.NONE)
+        dialog, = [window for window in Gtk.Window.list_toplevels()
+                   if window.get_transient_for() is self.window]
+        self.assertTrue(dialog.get_visible())
+        self.assertTrue(dialog.get_modal())
+        self.assertFalse(self.button.get_sensitive())
+        self.assertTrue(dialog.emit("delete-event", Gdk.Event.new(Gdk.EventType.DELETE)))
+        self.assertTrue(dialog.get_visible())
+
+        process = spawn.return_value
+        finish = process.wait_check_async.call_args.args[1]
+        finish(process, None)
+
+        process.wait_check_finish.assert_called_once_with(None)
+        self.assertFalse(dialog.get_visible())
+        self.assertTrue(self.button.get_sensitive())
+        self.window._show_error.assert_not_called()
+
+    @patch("ai_bar.app.Gio.Subprocess.new")
+    def test_failed_sync_closes_the_wait_dialog_and_reports_the_error(self, spawn):
+        process = spawn.return_value
+        process.wait_check_finish.side_effect = GLib.Error(message="sync failed")
+        self.window._sync_filesystems(self.button)
+        dialog, = [window for window in Gtk.Window.list_toplevels()
+                   if window.get_transient_for() is self.window]
+        process.wait_check_async.call_args.args[1](process, None)
+
+        self.assertFalse(dialog.get_visible())
+        self.assertTrue(self.button.get_sensitive())
+        self.assertIn("sync failed", self.window._show_error.call_args.args[0])
+
+
 class KeyboardNavigationTests(unittest.TestCase):
     def setUp(self):
         self.window = AiBarWindow.__new__(AiBarWindow)
@@ -951,7 +996,7 @@ class ClockLayoutTests(unittest.TestCase):
     @patch("ai_bar.app.GLib.timeout_add_seconds")
     @patch("ai_bar.app.XEmbedTrayHost")
     @patch("ai_bar.app.XAppStatusIconHost")
-    def test_status_row_has_no_preferences_and_tray_tools_are_screenshot_and_recording(
+    def test_status_row_has_no_preferences_and_tray_tools_are_in_order(
         self,
         _xapp_host,
         _xembed_host,
@@ -986,6 +1031,7 @@ class ClockLayoutTests(unittest.TestCase):
         window.tray_host = None
         window.xapp_tray_host = None
         window._launch = Mock()
+        window._sync_filesystems = Mock()
 
         status_area = window._build_tray_row()
 
@@ -995,8 +1041,15 @@ class ClockLayoutTests(unittest.TestCase):
         self.assertEqual(system_status.get_orientation(), Gtk.Orientation.HORIZONTAL)
         tray_row = status_area.get_children()[1]
         tray_flow, tools = tray_row.get_children()
-        screenshot_button, record_button = tools.get_children()
+        screenshot_button, record_button, sync_button, kill_button = tools.get_children()
         self.assertEqual(record_button.get_tooltip_text(), "Registra lo schermo")
+        self.assertEqual(sync_button.get_label(), "Sync")
+        self.assertEqual(kill_button.get_label(), "Kill")
+        sync_button.clicked()
+        window._sync_filesystems.assert_called_once_with(sync_button)
+        with patch("ai_bar.app.Gio.Subprocess.new") as spawn:
+            kill_button.clicked()
+        spawn.assert_called_once_with(["xkill"], Gio.SubprocessFlags.NONE)
         self.assertTrue(screenshot_button.get_style_context().has_class("tray-icon-cell"))
         self.assertIsInstance(volume_control, Gtk.Box)
         self.assertIsInstance(status_flow, NaturalWrapBox)

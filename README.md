@@ -185,6 +185,11 @@ recording; click it again to stop and save an MP4 in
 Reloading or closing AI-bar also stops and finalizes the video. Recording requires
 FFmpeg, included in the installer.
 
+To the right of the recording button, **Sync** flushes pending filesystem writes.
+Its dialog stays open until `sync` finishes. **Kill** starts `xkill` on X11.
+Click the window you want to close forcibly or right-click to cancel. The installer
+provides `xkill` with `x11-utils`.
+
 The AI tool launchers open a separate terminal tab for each command. Returning to a tool that is already open selects its tab, keeps the process running in the background, and focuses the terminal. Tabs are hidden, so the button that opened the page on screen stays highlighted, the same way the window list marks the active window. `window` and `url` buttons work the same way: the app or web app is embedded in its own tab and keeps running while you switch to another tab. Web apps keep cookies and site data across restarts, and while a web tab is active you can use `Ctrl++` or `Ctrl+=` to zoom in and `Ctrl+-` to zoom out. In the terminal, use `Ctrl+Shift+C` and `Ctrl+Shift+V` to copy and paste, or use the context menu.
 
 AI Bar exports `SUDO_ASKPASS=/usr/local/bin/ai-bar-askpass` to its embedded terminals when the helper is installed. Agent and terminal commands can request the themed graphical password dialog with `sudo -A`; the helper never stores or logs the password. An existing `SUDO_ASKPASS` value is preserved.

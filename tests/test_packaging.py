@@ -65,6 +65,10 @@ class PackagingTests(unittest.TestCase):
         installer = (ROOT / "install.sh").read_text(encoding="utf-8")
         self.assertIn("    ffmpeg\n", installer)
 
+    def test_installer_provides_xkill(self):
+        installer = (ROOT / "install.sh").read_text(encoding="utf-8")
+        self.assertIn("    x11-utils\n", installer)
+
     def test_installer_provides_mate_display_settings(self):
         installer = (ROOT / "install.sh").read_text(encoding="utf-8")
 

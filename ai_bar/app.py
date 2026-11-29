@@ -1529,6 +1529,16 @@ class AiBarWindow(Gtk.Window):
             if item.get("type") == "screenshot":
                 tools.pack_start(self._build_status_button(item, compact=True), False, False, 0)
         tools.pack_start(self._build_screen_recording_button(), False, False, 0)
+        for label, tooltip, action in (
+            ("Sync", "Scrivi su disco le modifiche pendenti", self._sync_filesystems),
+            ("Kill", "Seleziona una finestra da chiudere con xkill", self._launch_xkill),
+        ):
+            button = Gtk.Button(label=label)
+            button.get_style_context().add_class("tray-icon-cell")
+            button.set_relief(Gtk.ReliefStyle.NONE)
+            button.set_tooltip_text(tooltip)
+            button.connect("clicked", action)
+            tools.pack_start(button, False, False, 0)
         tray_row.pack_end(tools, False, False, 0)
 
         self.window_flow = Gtk.FlowBox()
@@ -1695,6 +1705,46 @@ class AiBarWindow(Gtk.Window):
             "media-record-symbolic", Gtk.IconSize.MENU))
         self.recording_button.connect("clicked", self._toggle_screen_recording)
         return self.recording_button
+
+    def _sync_filesystems(self, button: Gtk.Button) -> None:
+        try:
+            process = Gio.Subprocess.new(["sync"], Gio.SubprocessFlags.NONE)
+        except GLib.Error as exc:
+            self._show_error(f"Impossibile avviare sync: {exc}")
+            return
+
+        dialog = Gtk.MessageDialog(
+            transient_for=self,
+            modal=True,
+            destroy_with_parent=True,
+            message_type=Gtk.MessageType.INFO,
+            buttons=Gtk.ButtonsType.NONE,
+            title="Sync",
+            text="Sincronizzazione dei file system in corso…",
+        )
+        dialog.set_deletable(False)
+        dialog.connect("delete-event", lambda *_args: True)
+        button.set_sensitive(False)
+        dialog.show()
+
+        def finished(process: Gio.Subprocess, result: Gio.AsyncResult) -> None:
+            dialog.destroy()
+            button.set_sensitive(True)
+            try:
+                process.wait_check_finish(result)
+            except GLib.Error as exc:
+                self._show_error(f"Sincronizzazione non riuscita: {exc}")
+
+        process.wait_check_async(None, finished)
+
+    def _launch_xkill(self, _button: Gtk.Button) -> None:
+        if not isinstance(Gdk.Display.get_default(), GdkX11.X11Display):
+            self._show_error("xkill richiede una sessione X11.")
+            return
+        try:
+            Gio.Subprocess.new(["xkill"], Gio.SubprocessFlags.NONE)
+        except GLib.Error as exc:
+            self._show_error(f"Impossibile avviare xkill: {exc}")
 
     def _choose_recording_audio_source(self) -> str | None:
         sources = recording_audio_sources()

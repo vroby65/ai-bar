@@ -28,6 +28,7 @@ APT_PACKAGES=(
     pulseaudio-utils
     pavucontrol
     ffmpeg
+    x11-utils
     mate-control-center
     network-manager
     yad
