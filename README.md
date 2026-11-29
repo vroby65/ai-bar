@@ -186,7 +186,8 @@ Reloading or closing AI-bar also stops and finalizes the video. Recording requir
 FFmpeg, included in the installer.
 
 To the right of the recording button, the disk icon flushes pending filesystem
-writes. Its dialog stays open until `sync` finishes. The X icon starts `xkill` on X11.
+writes. Its dialog stays open until `sync` finishes. The cracked window icon starts
+`xkill` on X11.
 Click the window you want to close forcibly or right-click to cancel. The installer
 provides `xkill` with `x11-utils`.
 

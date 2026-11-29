@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16">
+  <path fill="#bebebe" fill-rule="evenodd"
+        d="M2.5 2h11Q15 2 15 3.5v9q0 1.5-1.5 1.5h-11Q1 14 1 12.5v-9Q1 2 2.5 2z
+           M2.25 3.25h11.5v2H2.25z
+           M2.25 6.5h11.5v6.25H2.25z"/>
+  <path fill="#bebebe" d="M8.5 3H10L7.9 7.1l3.1.5-2.9 3.2L9.3 13H7.8l-1.2-2.5 2.1-2.1L6 7.9z"/>
+</svg>

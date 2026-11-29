@@ -1529,11 +1529,17 @@ class AiBarWindow(Gtk.Window):
             if item.get("type") == "screenshot":
                 tools.pack_start(self._build_status_button(item, compact=True), False, False, 0)
         tools.pack_start(self._build_screen_recording_button(), False, False, 0)
-        for icon, tooltip, action in (
-            ("drive-harddisk-symbolic", "Scrivi su disco le modifiche pendenti", self._sync_filesystems),
-            ("window-close-symbolic", "Seleziona una finestra da chiudere con xkill", self._launch_xkill),
+        sync_icon = Gtk.Image.new_from_icon_name("drive-harddisk-symbolic", Gtk.IconSize.MENU)
+        kill_icon = Gtk.Image.new_from_gicon(
+            Gio.FileIcon.new(Gio.File.new_for_path(
+                str(Path(__file__).parent / "icons" / "window-broken-symbolic.svg"))),
+            Gtk.IconSize.MENU)
+        for image, tooltip, action in (
+            (sync_icon, "Scrivi su disco le modifiche pendenti", self._sync_filesystems),
+            (kill_icon, "Seleziona una finestra da chiudere con xkill", self._launch_xkill),
         ):
-            button = Gtk.Button.new_from_icon_name(icon, Gtk.IconSize.MENU)
+            button = Gtk.Button()
+            button.set_image(image)
             button.get_style_context().add_class("tray-icon-cell")
             button.set_relief(Gtk.ReliefStyle.NONE)
             button.set_tooltip_text(tooltip)

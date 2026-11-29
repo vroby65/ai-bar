@@ -1043,15 +1043,20 @@ class ClockLayoutTests(unittest.TestCase):
         tray_flow, tools = tray_row.get_children()
         screenshot_button, record_button, sync_button, kill_button = tools.get_children()
         self.assertEqual(record_button.get_tooltip_text(), "Registra lo schermo")
-        for button, icon, tooltip in (
-            (sync_button, "drive-harddisk-symbolic", "Scrivi su disco le modifiche pendenti"),
-            (kill_button, "window-close-symbolic", "Seleziona una finestra da chiudere con xkill"),
+        for button, tooltip in (
+            (sync_button, "Scrivi su disco le modifiche pendenti"),
+            (kill_button, "Seleziona una finestra da chiudere con xkill"),
         ):
-            with self.subTest(icon=icon):
+            with self.subTest(tooltip=tooltip):
                 self.assertIsNone(button.get_label())
-                self.assertEqual(button.get_image().get_icon_name()[0], icon)
                 self.assertEqual(button.get_tooltip_text(), tooltip)
                 self.assertEqual(button.get_accessible().get_name(), tooltip)
+        self.assertEqual(sync_button.get_image().get_icon_name()[0], "drive-harddisk-symbolic")
+        icon = kill_button.get_image().get_gicon()[0]
+        self.assertIsInstance(icon, Gio.FileIcon)
+        self.assertEqual(icon.get_file().get_basename(), "window-broken-symbolic.svg")
+        loaded = Gtk.IconTheme.get_default().lookup_by_gicon(icon, 16, 0).load_icon()
+        self.assertEqual((loaded.get_width(), loaded.get_height()), (16, 16))
         sync_button.clicked()
         window._sync_filesystems.assert_called_once_with(sync_button)
         with patch("ai_bar.app.Gio.Subprocess.new") as spawn:
