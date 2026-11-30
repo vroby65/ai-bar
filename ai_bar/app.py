@@ -1722,7 +1722,7 @@ class AiBarWindow(Gtk.Window):
 
         dialog = Gtk.MessageDialog(
             transient_for=self,
-            modal=True,
+            modal=False,
             destroy_with_parent=True,
             message_type=Gtk.MessageType.INFO,
             buttons=Gtk.ButtonsType.NONE,
@@ -1730,9 +1730,10 @@ class AiBarWindow(Gtk.Window):
             text="Sincronizzazione dei file system in corso…",
         )
         dialog.set_deletable(False)
+        dialog.set_keep_above(True)
         dialog.connect("delete-event", lambda *_args: True)
         button.set_sensitive(False)
-        dialog.show()
+        dialog.present()
 
         def finished(process: Gio.Subprocess, result: Gio.AsyncResult) -> None:
             dialog.destroy()

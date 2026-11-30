@@ -398,15 +398,18 @@ class FilesystemSyncTests(unittest.TestCase):
         self.addCleanup(self.window.destroy)
         self.addCleanup(self.button.destroy)
 
+    @patch.object(Gtk.MessageDialog, "set_keep_above")
     @patch("ai_bar.app.Gio.Subprocess.new")
-    def test_sync_dialog_stays_open_until_the_command_finishes(self, spawn):
+    def test_sync_dialog_stays_open_until_the_command_finishes(self, spawn, set_keep_above):
         self.window._sync_filesystems(self.button)
 
         spawn.assert_called_once_with(["sync"], Gio.SubprocessFlags.NONE)
+        set_keep_above.assert_called_once_with(True)
         dialog, = [window for window in Gtk.Window.list_toplevels()
                    if window.get_transient_for() is self.window]
         self.assertTrue(dialog.get_visible())
-        self.assertTrue(dialog.get_modal())
+        self.assertFalse(dialog.get_modal())
+        self.assertTrue(self.window.get_sensitive())
         self.assertFalse(self.button.get_sensitive())
         self.assertTrue(dialog.emit("delete-event", Gdk.Event.new(Gdk.EventType.DELETE)))
         self.assertTrue(dialog.get_visible())
