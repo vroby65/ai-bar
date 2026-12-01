@@ -149,13 +149,16 @@ with `config.example.json` and customize:
   - `command`: keeps an action button in its launcher group and runs the command on every click, without creating an embedded page
 - `launcher_groups[].buttons[].url`: the URL for `target: "url"` buttons
 - `launcher_groups[].buttons[].maximized`: opens the external window maximized
-- `quick_launchers`: ordered mini launch buttons shown above the Tools group; set it to `[]` to hide the area
+- `quick_launchers`: ordered mini launch buttons above the Tools group. Set it to `[]` to show only the action buttons on this row.
 - `quick_launchers[].integrated`: `true` embeds the GUI application in the panel; `false` (the default) opens it in its own window
 - `terminal.command`: shell or command to open in the embedded terminal
 - `webview.hardware_acceleration`: `never` (the default), `on-demand`, or `always` for web app tabs
 - `session_buttons`: session commands; reload appears as an icon beside the time at the top, while logout, reboot, and powerdown appear at the bottom
 
-The default display button opens MATE's display settings (`mate-display-properties`). The default screenshot button immediately starts MATE Screenshot's area selector.
+The default display button opens MATE's display settings (`mate-display-properties`).
+The screenshot, recording, Sync, and xkill buttons sit immediately to the right
+of the Quick Launchers. The default screenshot button immediately starts MATE
+Screenshot's area selector.
 
 The grid button beside the date and IP tiles the normal, non-minimized windows on
 the monitor of the focused window in a spiral layout. It starts top-to-bottom in

@@ -1308,8 +1308,7 @@ class AiBarWindow(Gtk.Window):
 
         content.pack_start(self._build_clock(), False, False, 0)
         content.pack_start(self._build_tray_row(), False, False, 0)
-        if self.config.get("quick_launchers"):
-            content.pack_start(self._build_quick_launcher_bar(), False, False, 0)
+        content.pack_start(self._build_quick_launcher_bar(), False, False, 0)
 
         for group in self.config.get("launcher_groups", []):
             internal_buttons = [
@@ -1523,30 +1522,6 @@ class AiBarWindow(Gtk.Window):
         tray_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         tray_row.get_style_context().add_class("tray-row")
         tray_row.pack_start(tray_flow, True, True, 0)
-        tools = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        tools.set_direction(Gtk.TextDirection.LTR)
-        for item in self.config.get("tray", {}).get("items", []):
-            if item.get("type") == "screenshot":
-                tools.pack_start(self._build_status_button(item, compact=True), False, False, 0)
-        tools.pack_start(self._build_screen_recording_button(), False, False, 0)
-        sync_icon = Gtk.Image.new_from_icon_name("drive-harddisk-symbolic", Gtk.IconSize.MENU)
-        kill_icon = Gtk.Image.new_from_gicon(
-            Gio.FileIcon.new(Gio.File.new_for_path(
-                str(Path(__file__).parent / "icons" / "window-broken-symbolic.svg"))),
-            Gtk.IconSize.MENU)
-        for image, tooltip, action in (
-            (sync_icon, "Scrivi su disco le modifiche pendenti", self._sync_filesystems),
-            (kill_icon, "Seleziona una finestra da chiudere con xkill", self._launch_xkill),
-        ):
-            button = Gtk.Button()
-            button.set_image(image)
-            button.get_style_context().add_class("tray-icon-cell")
-            button.set_relief(Gtk.ReliefStyle.NONE)
-            button.set_tooltip_text(tooltip)
-            button.get_accessible().set_name(tooltip)
-            button.connect("clicked", action)
-            tools.pack_start(button, False, False, 0)
-        tray_row.pack_end(tools, False, False, 0)
 
         self.window_flow = Gtk.FlowBox()
         self.window_flow.get_style_context().add_class("window-flow")
@@ -3396,6 +3371,7 @@ class AiBarWindow(Gtk.Window):
 
     def _build_quick_launcher_bar(self) -> Gtk.Widget:
         bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+        bar.set_direction(Gtk.TextDirection.LTR)
         bar.set_halign(Gtk.Align.END)
         for button_config in self.config.get("quick_launchers", []):
             bar.pack_start(
@@ -3404,6 +3380,31 @@ class AiBarWindow(Gtk.Window):
                 False,
                 0,
             )
+
+        tools = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        tools.set_direction(Gtk.TextDirection.LTR)
+        for item in self.config.get("tray", {}).get("items", []):
+            if item.get("type") == "screenshot":
+                tools.pack_start(self._build_status_button(item, compact=True), False, False, 0)
+        tools.pack_start(self._build_screen_recording_button(), False, False, 0)
+        sync_icon = Gtk.Image.new_from_icon_name("drive-harddisk-symbolic", Gtk.IconSize.MENU)
+        kill_icon = Gtk.Image.new_from_gicon(
+            Gio.FileIcon.new(Gio.File.new_for_path(
+                str(Path(__file__).parent / "icons" / "window-broken-symbolic.svg"))),
+            Gtk.IconSize.MENU)
+        for image, tooltip, action in (
+            (sync_icon, "Scrivi su disco le modifiche pendenti", self._sync_filesystems),
+            (kill_icon, "Seleziona una finestra da chiudere con xkill", self._launch_xkill),
+        ):
+            button = Gtk.Button()
+            button.set_image(image)
+            button.get_style_context().add_class("tray-icon-cell")
+            button.set_relief(Gtk.ReliefStyle.NONE)
+            button.set_tooltip_text(tooltip)
+            button.get_accessible().set_name(tooltip)
+            button.connect("clicked", action)
+            tools.pack_start(button, False, False, 0)
+        bar.pack_start(tools, False, False, 0)
         return bar
 
     def _build_quick_launcher_button(self, button_config: dict[str, Any]) -> Gtk.Widget:

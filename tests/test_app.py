@@ -999,7 +999,7 @@ class ClockLayoutTests(unittest.TestCase):
     @patch("ai_bar.app.GLib.timeout_add_seconds")
     @patch("ai_bar.app.XEmbedTrayHost")
     @patch("ai_bar.app.XAppStatusIconHost")
-    def test_status_row_has_no_preferences_and_tray_tools_are_in_order(
+    def test_status_row_contains_only_tray_icons_and_window_dock(
         self,
         _xapp_host,
         _xembed_host,
@@ -1033,9 +1033,6 @@ class ClockLayoutTests(unittest.TestCase):
         window.volume_controls = []
         window.tray_host = None
         window.xapp_tray_host = None
-        window._launch = Mock()
-        window._sync_filesystems = Mock()
-
         status_area = window._build_tray_row()
 
         status_flow = status_area.get_children()[0]
@@ -1043,9 +1040,43 @@ class ClockLayoutTests(unittest.TestCase):
         battery_button, = system_status.get_children()
         self.assertEqual(system_status.get_orientation(), Gtk.Orientation.HORIZONTAL)
         tray_row = status_area.get_children()[1]
-        tray_flow, tools = tray_row.get_children()
+        tray_flow, = tray_row.get_children()
+        self.assertIsInstance(volume_control, Gtk.Box)
+        self.assertIsInstance(status_flow, NaturalWrapBox)
+        self.assertTrue(volume_control.get_hexpand())
+        self.assertEqual(display_button.get_tooltip_text(), "Display")
+        self.assertIsInstance(tray_flow, Gtk.FlowBox)
+        self.assertTrue(tray_row.get_style_context().has_class("tray-row"))
+        self.assertNotIn(
+            display_button,
+            [child.get_child() for child in tray_flow.get_children()],
+        )
+        _xapp_host.assert_called_once_with(tray_flow, 24, "left", window._activate_tray_window)
+        _xembed_host.assert_called_once_with(tray_flow, 24, window._activate_tray_window)
+        self.assertEqual(window.window_flow.get_max_children_per_line(), 20)
+        separator = status_area.get_children()[2]
+        self.assertIsInstance(separator, Gtk.Separator)
+        self.assertEqual(separator.get_orientation(), Gtk.Orientation.HORIZONTAL)
+        self.assertTrue(
+            separator.get_style_context().has_class("tray-window-separator")
+        )
+        self.assertIs(status_area.get_children()[3], window.window_flow)
+        status_area.destroy()
+
+    def test_quick_launcher_tools_keep_icons_and_actions(self):
+        window = AiBarWindow.__new__(AiBarWindow)
+        window.config = default_config()
+        window._launch = Mock()
+        window._sync_filesystems = Mock()
+        window._toggle_screen_recording = Mock()
+
+        bar = window._build_quick_launcher_bar()
+        self.addCleanup(bar.destroy)
+        tools = bar.get_children()[-1]
         screenshot_button, record_button, sync_button, kill_button = tools.get_children()
         self.assertEqual(record_button.get_tooltip_text(), "Registra lo schermo")
+        record_button.clicked()
+        window._toggle_screen_recording.assert_called_once_with(record_button)
         for button, tooltip in (
             (sync_button, "Scrivi su disco le modifiche pendenti"),
             (kill_button, "Seleziona una finestra da chiudere con xkill"),
@@ -1066,28 +1097,9 @@ class ClockLayoutTests(unittest.TestCase):
             kill_button.clicked()
         spawn.assert_called_once_with(["xkill"], Gio.SubprocessFlags.NONE)
         self.assertTrue(screenshot_button.get_style_context().has_class("tray-icon-cell"))
-        self.assertIsInstance(volume_control, Gtk.Box)
-        self.assertIsInstance(status_flow, NaturalWrapBox)
-        self.assertTrue(volume_control.get_hexpand())
-        self.assertEqual(display_button.get_tooltip_text(), "Display")
         self.assertEqual(screenshot_button.get_tooltip_text(), "Screenshot")
-        self.assertIsInstance(tray_flow, Gtk.FlowBox)
-        self.assertTrue(tray_row.get_style_context().has_class("tray-row"))
-        self.assertNotIn(
-            display_button,
-            [child.get_child() for child in tray_flow.get_children()],
-        )
-        _xapp_host.assert_called_once_with(tray_flow, 24, "left", window._activate_tray_window)
-        _xembed_host.assert_called_once_with(tray_flow, 24, window._activate_tray_window)
-        self.assertEqual(window.window_flow.get_max_children_per_line(), 20)
-        separator = status_area.get_children()[2]
-        self.assertIsInstance(separator, Gtk.Separator)
-        self.assertEqual(separator.get_orientation(), Gtk.Orientation.HORIZONTAL)
-        self.assertTrue(
-            separator.get_style_context().has_class("tray-window-separator")
-        )
-        self.assertIs(status_area.get_children()[3], window.window_flow)
-        status_area.destroy()
+        screenshot_button.clicked()
+        window._launch.assert_called_once_with(["/usr/bin/mate-screenshot", "--area"])
 
     def test_legacy_screenshot_button_starts_area_selection(self):
         window = AiBarWindow.__new__(AiBarWindow)
@@ -3340,14 +3352,14 @@ class DetachTests(unittest.TestCase):
         self.addCleanup(bar.destroy)
         actions = window._build_detach_bar()
         self.addCleanup(actions.destroy)
+        *launchers, _tools = bar.get_children()
         self.assertEqual(
-            [child.get_tooltip_text() for child in bar.get_children()],
+            [child.get_tooltip_text() for child in launchers],
             ["AnyDesk", "LocalSend"],
         )
         buttons = {
             child.get_tooltip_text(): child
-            for child in bar.get_children()
-            if isinstance(child, Gtk.Button)
+            for child in launchers
         }
         buttons["AnyDesk"].emit("clicked")
         buttons["LocalSend"].emit("clicked")
@@ -3376,7 +3388,7 @@ class DetachTests(unittest.TestCase):
             "localsend_app",
         )
 
-    def test_quick_launchers_are_above_tools_and_actions_inside_the_tool(self):
+    def test_quick_launcher_row_has_tools_on_the_right_above_the_tools_group(self):
         window = self._window()
         window.config = default_config()
         window.config["panel"]["resizable"] = False
@@ -3396,9 +3408,22 @@ class DetachTests(unittest.TestCase):
         content = root.get_children()[0].get_child().get_child()
         children = content.get_children()
         quick_bar = children[2]
+        *launchers, quick_tools = quick_bar.get_children()
+        self.assertEqual(quick_bar.get_orientation(), Gtk.Orientation.HORIZONTAL)
+        self.assertEqual(quick_bar.get_direction(), Gtk.TextDirection.LTR)
+        self.assertEqual(quick_bar.get_halign(), Gtk.Align.END)
         self.assertEqual(
-            [child.get_tooltip_text() for child in quick_bar.get_children()],
+            [child.get_tooltip_text() for child in launchers],
             [button["label"] for button in window.config["quick_launchers"]],
+        )
+        self.assertEqual(
+            [child.get_tooltip_text() for child in quick_tools.get_children()],
+            [
+                "Screenshot",
+                "Registra lo schermo",
+                "Scrivi su disco le modifiche pendenti",
+                "Seleziona una finestra da chiudere con xkill",
+            ],
         )
         tools = children[3]
         self.assertEqual(tools.get_children()[0].get_text(), "Tools")
@@ -3421,9 +3446,12 @@ class DetachTests(unittest.TestCase):
         window._reload_current_page.assert_called_once_with()
         window._detach_current_page.assert_called_once_with()
 
-    def test_empty_quick_launchers_do_not_add_a_row(self):
+    def test_tools_remain_available_when_quick_launchers_are_empty(self):
         window = self._window()
-        window.config.update(panel={"resizable": False}, terminal={})
+        window.config = default_config()
+        window.config["panel"]["resizable"] = False
+        window.config["quick_launchers"] = []
+        window.config["launcher_groups"] = []
         window._build_clock = lambda: Gtk.Label()
         window._build_tray_row = lambda: Gtk.Label()
         window._build_terminal = lambda _command: Gtk.Box()
@@ -3432,7 +3460,9 @@ class DetachTests(unittest.TestCase):
         root = window._build_content()
         self.addCleanup(root.destroy)
         content = root.get_children()[0].get_child().get_child()
-        self.assertEqual(len(content.get_children()), 4)
+        self.assertEqual(len(content.get_children()), 5)
+        quick_tools, = content.get_children()[2].get_children()
+        self.assertEqual(len(quick_tools.get_children()), 4)
 
     def test_detaching_the_last_tab_leaves_the_area_empty(self):
         # Nessuna scheda di rimpiazzo: le linguette sono nascoste, quindi una
