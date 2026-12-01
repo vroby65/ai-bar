@@ -672,7 +672,7 @@ class ClockLayoutTests(unittest.TestCase):
                     window._launch.assert_not_called()
 
     @patch("ai_bar.app.GLib.timeout_add_seconds")
-    def test_screenshot_is_to_the_left_of_window_tiling(self, _timeout):
+    def test_screenshot_and_window_tiling_stay_together_at_the_right_edge(self, _timeout):
         window = AiBarWindow.__new__(AiBarWindow)
         window.config = default_config()
         window._launch = Mock()
@@ -688,11 +688,18 @@ class ClockLayoutTests(unittest.TestCase):
         self.assertTrue(screenshot.get_style_context().has_class("tray-icon-cell"))
         self.assertEqual(screenshot.get_child().get_children()[0].get_icon_name()[0], "camera-photo-symbolic")
         self.assertEqual(tile.get_tooltip_text(), "Affianca le finestre a chiocciola")
-        clock_area = clock.get_allocation()
-        screenshot_area = screenshot.get_allocation()
-        tile_area = tile.get_allocation()
-        self.assertEqual(tile_area.x - (screenshot_area.x + screenshot_area.width), 2)
-        self.assertEqual(screenshot_area.x - (clock_area.x + clock_area.width), 16)
+        header_area = header.get_allocation()
+        for width in (400, 540):
+            with self.subTest(width=width):
+                header_area.width = width
+                header.size_allocate(header_area)
+                clock_area = clock.get_allocation()
+                screenshot_area = screenshot.get_allocation()
+                tile_area = tile.get_allocation()
+                self.assertEqual(tile_area.x + tile_area.width, header_area.x + width)
+                self.assertEqual(screenshot_area.x + screenshot_area.width, tile_area.x)
+                self.assertEqual(clock_area.x, header_area.x)
+                self.assertGreaterEqual(screenshot_area.x - (clock_area.x + clock_area.width), 16)
         screenshot.clicked()
         window._launch.assert_called_once_with(["/usr/bin/mate-screenshot", "--area"])
 

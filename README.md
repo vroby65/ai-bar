@@ -99,8 +99,8 @@ their usual click.
 
 By default, left-click the date or time at the top of the panel to open Google Calendar in Google Chrome (`google-chrome`). Set `clock.command` to change this action or disable it with `null`.
 
-The left-aligned header shows the time, the date above the IP indicator, the
-screenshot button, and the full-height window tiling button.
+The header shows the time and the date above the IP indicator on the left.
+The screenshot and full-height window tiling buttons sit together at the right edge.
 The indicator starts with the public IP and alternates with the local IPv4 address
 every three seconds. Left- or right-click the IP to open the network menu. LibreSpeed
 launches the installed Chrome Beta speed test app. FRITZ!Box and FritzMonitor open

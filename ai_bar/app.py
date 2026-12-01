@@ -980,7 +980,7 @@ button.clock-tiling {
   background-color: transparent;
   border: 0;
   color: #f2f2ee;
-  padding: 7px;
+  padding: 7px 3px;
 }
 
 button.accent-blue {
@@ -1404,13 +1404,13 @@ class AiBarWindow(Gtk.Window):
         wrapper.add(self.clock_box)
         wrapper.connect("button-press-event", self._on_clock_button_press)
         header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        wrapper.set_halign(Gtk.Align.START)
         wrapper.set_margin_end(16)
-        header.pack_start(wrapper, False, False, 0)
+        header.pack_start(wrapper, True, True, 0)
         for item in self.config.get("tray", {}).get("items", []):
             if item.get("type") == "screenshot":
                 button = self._build_status_button(item, compact=True)
                 button.set_valign(Gtk.Align.CENTER)
-                button.set_margin_end(2)
                 header.pack_start(button, False, False, 0)
         header.pack_start(self._build_spiral_tile_button(), False, False, 0)
 
