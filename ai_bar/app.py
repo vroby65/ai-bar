@@ -1521,7 +1521,11 @@ class AiBarWindow(Gtk.Window):
 
         tray_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         tray_row.get_style_context().add_class("tray-row")
+        tray_row.set_direction(Gtk.TextDirection.LTR)
         tray_row.pack_start(tray_flow, True, True, 0)
+        for item in self.config.get("tray", {}).get("items", []):
+            if item.get("type") == "screenshot":
+                tray_row.pack_start(self._build_status_button(item, compact=True), False, False, 0)
 
         self.window_flow = Gtk.FlowBox()
         self.window_flow.get_style_context().add_class("window-flow")
@@ -3383,9 +3387,6 @@ class AiBarWindow(Gtk.Window):
 
         tools = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         tools.set_direction(Gtk.TextDirection.LTR)
-        for item in self.config.get("tray", {}).get("items", []):
-            if item.get("type") == "screenshot":
-                tools.pack_start(self._build_status_button(item, compact=True), False, False, 0)
         tools.pack_start(self._build_screen_recording_button(), False, False, 0)
         sync_icon = Gtk.Image.new_from_icon_name("drive-harddisk-symbolic", Gtk.IconSize.MENU)
         kill_icon = Gtk.Image.new_from_gicon(

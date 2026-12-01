@@ -999,7 +999,7 @@ class ClockLayoutTests(unittest.TestCase):
     @patch("ai_bar.app.GLib.timeout_add_seconds")
     @patch("ai_bar.app.XEmbedTrayHost")
     @patch("ai_bar.app.XAppStatusIconHost")
-    def test_status_row_contains_only_tray_icons_and_window_dock(
+    def test_screenshot_is_at_the_right_end_of_the_tray_row(
         self,
         _xapp_host,
         _xembed_host,
@@ -1021,6 +1021,7 @@ class ClockLayoutTests(unittest.TestCase):
                         "type": "screenshot",
                         "label": "Screenshot",
                         "icon": "camera-photo-symbolic",
+                        "command": ["/usr/bin/mate-screenshot", "--area"],
                     },
                 ],
                 "icon_size": 24,
@@ -1033,6 +1034,7 @@ class ClockLayoutTests(unittest.TestCase):
         window.volume_controls = []
         window.tray_host = None
         window.xapp_tray_host = None
+        window._launch = Mock()
         status_area = window._build_tray_row()
 
         status_flow = status_area.get_children()[0]
@@ -1040,7 +1042,14 @@ class ClockLayoutTests(unittest.TestCase):
         battery_button, = system_status.get_children()
         self.assertEqual(system_status.get_orientation(), Gtk.Orientation.HORIZONTAL)
         tray_row = status_area.get_children()[1]
-        tray_flow, = tray_row.get_children()
+        tray_flow, screenshot_button = tray_row.get_children()
+        self.assertEqual(tray_row.get_direction(), Gtk.TextDirection.LTR)
+        self.assertTrue(tray_row.query_child_packing(tray_flow).expand)
+        self.assertFalse(tray_row.query_child_packing(screenshot_button).expand)
+        self.assertTrue(screenshot_button.get_style_context().has_class("tray-icon-cell"))
+        self.assertEqual(screenshot_button.get_tooltip_text(), "Screenshot")
+        screenshot_button.clicked()
+        window._launch.assert_called_once_with(["/usr/bin/mate-screenshot", "--area"])
         self.assertIsInstance(volume_control, Gtk.Box)
         self.assertIsInstance(status_flow, NaturalWrapBox)
         self.assertTrue(volume_control.get_hexpand())
@@ -1066,14 +1075,13 @@ class ClockLayoutTests(unittest.TestCase):
     def test_quick_launcher_tools_keep_icons_and_actions(self):
         window = AiBarWindow.__new__(AiBarWindow)
         window.config = default_config()
-        window._launch = Mock()
         window._sync_filesystems = Mock()
         window._toggle_screen_recording = Mock()
 
         bar = window._build_quick_launcher_bar()
         self.addCleanup(bar.destroy)
         tools = bar.get_children()[-1]
-        screenshot_button, record_button, sync_button, kill_button = tools.get_children()
+        record_button, sync_button, kill_button = tools.get_children()
         self.assertEqual(record_button.get_tooltip_text(), "Registra lo schermo")
         record_button.clicked()
         window._toggle_screen_recording.assert_called_once_with(record_button)
@@ -1096,10 +1104,6 @@ class ClockLayoutTests(unittest.TestCase):
         with patch("ai_bar.app.Gio.Subprocess.new") as spawn:
             kill_button.clicked()
         spawn.assert_called_once_with(["xkill"], Gio.SubprocessFlags.NONE)
-        self.assertTrue(screenshot_button.get_style_context().has_class("tray-icon-cell"))
-        self.assertEqual(screenshot_button.get_tooltip_text(), "Screenshot")
-        screenshot_button.clicked()
-        window._launch.assert_called_once_with(["/usr/bin/mate-screenshot", "--area"])
 
     def test_legacy_screenshot_button_starts_area_selection(self):
         window = AiBarWindow.__new__(AiBarWindow)
@@ -3419,7 +3423,6 @@ class DetachTests(unittest.TestCase):
         self.assertEqual(
             [child.get_tooltip_text() for child in quick_tools.get_children()],
             [
-                "Screenshot",
                 "Registra lo schermo",
                 "Scrivi su disco le modifiche pendenti",
                 "Seleziona una finestra da chiudere con xkill",
@@ -3462,7 +3465,7 @@ class DetachTests(unittest.TestCase):
         content = root.get_children()[0].get_child().get_child()
         self.assertEqual(len(content.get_children()), 5)
         quick_tools, = content.get_children()[2].get_children()
-        self.assertEqual(len(quick_tools.get_children()), 4)
+        self.assertEqual(len(quick_tools.get_children()), 3)
 
     def test_detaching_the_last_tab_leaves_the_area_empty(self):
         # Nessuna scheda di rimpiazzo: le linguette sono nascoste, quindi una

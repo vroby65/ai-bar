@@ -156,9 +156,9 @@ with `config.example.json` and customize:
 - `session_buttons`: session commands; reload appears as an icon beside the time at the top, while logout, reboot, and powerdown appear at the bottom
 
 The default display button opens MATE's display settings (`mate-display-properties`).
-The screenshot, recording, Sync, and xkill buttons sit immediately to the right
-of the Quick Launchers. The default screenshot button immediately starts MATE
-Screenshot's area selector.
+The recording, Sync, and xkill buttons sit immediately to the right of the Quick
+Launchers. The screenshot button sits at the far right of the tray row and
+starts MATE Screenshot's area selector by default.
 
 The grid button beside the date and IP tiles the normal, non-minimized windows on
 the monitor of the focused window in a spiral layout. It starts top-to-bottom in
