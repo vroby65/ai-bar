@@ -74,10 +74,9 @@ To run it directly from the checkout during development:
 python3 -m ai_bar --config config.example.json
 ```
 
-The editable installation loads Python code directly from this checkout. Use
-the `Reload` button after a code change. If you are updating an installation
-from before the external SSH applet, rerun `./install.sh` before reloading to
-install the new dependency.
+The editable installation loads Python code directly from this checkout when
+AI-bar starts. If your installation predates the external SSH applet, rerun
+`./install.sh` to install the dependency before starting AI-bar.
 
 On X11, Shift+Tab activates the next window on the current desktop, including
 minimized windows and AI-bar itself. Returning to AI-bar restores keyboard focus
@@ -100,8 +99,8 @@ their usual click.
 
 By default, left-click the date or time at the top of the panel to open Google Calendar in Google Chrome (`google-chrome`). Set `clock.command` to change this action or disable it with `null`.
 
-The header is left-aligned: reload, large time, the date above the IP indicator,
-and a full-height window tiling button.
+The left-aligned header shows the time, the date above the IP indicator, the
+screenshot button, and the full-height window tiling button.
 The indicator starts with the public IP and alternates with the local IPv4 address
 every three seconds. Left- or right-click the IP to open the network menu. LibreSpeed
 launches the installed Chrome Beta speed test app. FRITZ!Box and FritzMonitor open
@@ -126,7 +125,7 @@ with `config.example.json` and customize:
 - `panel.monitor`: which monitor holds the panel, by index or connector name such as `DP-1`; unset uses the primary one
 - `panel.launch_monitor`: where windows started from the panel should appear, by index or connector name, or `auto` for the primary monitor; unset leaves placement to the window manager
 - `clock.command`: command to run on a left-click on the date or time, as an argument list or shell string; defaults to `["google-chrome", "https://calendar.google.com/"]` when omitted; `null` disables the action
-- `tray.items`: side items such as volume, Telegram, or custom commands
+- `tray.items`: controls such as volume, screenshot, Telegram, or custom commands
 - `tray.icon_size`: size of XApp and XEmbed tray icons, default `16`
 - `tray.items[].icon_only`: `true` shows only the icon for that item, without the text label
 - `launcher_groups`: groups of buttons, icons, and commands; external launchers
@@ -153,14 +152,14 @@ with `config.example.json` and customize:
 - `quick_launchers[].integrated`: `true` embeds the GUI application in the panel; `false` (the default) opens it in its own window
 - `terminal.command`: shell or command to open in the embedded terminal
 - `webview.hardware_acceleration`: `never` (the default), `on-demand`, or `always` for web app tabs
-- `session_buttons`: session commands; reload appears as an icon beside the time at the top, while logout, reboot, and powerdown appear at the bottom
+- `session_buttons`: commands at the bottom of the panel, such as logout, reboot, and powerdown. Legacy `reload` entries are ignored.
 
 The default display button opens MATE's display settings (`mate-display-properties`).
 The recording, Sync, and xkill buttons sit immediately to the right of the Quick
-Launchers. The screenshot button sits at the far right of the tray row and
-starts MATE Screenshot's area selector by default.
+Launchers. The screenshot button sits directly to the left of the window
+tiling button and starts MATE Screenshot's area selector by default.
 
-The grid button beside the date and IP tiles the normal, non-minimized windows on
+The grid button in the header tiles the normal, non-minimized windows on
 the monitor of the focused window in a spiral layout. It starts top-to-bottom in
 a tall work area and uses the panel monitor when no external window is focused.
 

@@ -1399,17 +1399,17 @@ class AiBarWindow(Gtk.Window):
         self.public_ip_menu.attach_to_widget(self.public_ip_link, None)
         self.public_ip_link.connect("button-press-event", self._on_public_ip_button_press)
         self.clock_details.pack_start(self.public_ip_link, False, False, 0)
-        for button_config in self.config.get("session_buttons", []):
-            if button_config.get("action") == "reload":
-                button = self._build_session_button(button_config, icon_only=True)
-                button.set_valign(Gtk.Align.CENTER)
-                self.clock_box.pack_start(button, False, False, 0)
         self.clock_box.pack_start(self.time_label, False, False, 0)
         self.clock_box.pack_start(self.clock_details, False, False, 0)
         wrapper.add(self.clock_box)
         wrapper.connect("button-press-event", self._on_clock_button_press)
         header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=16)
         header.pack_start(wrapper, False, False, 0)
+        for item in self.config.get("tray", {}).get("items", []):
+            if item.get("type") == "screenshot":
+                button = self._build_status_button(item, compact=True)
+                button.set_valign(Gtk.Align.CENTER)
+                header.pack_start(button, False, False, 0)
         header.pack_start(self._build_spiral_tile_button(), False, False, 0)
 
         self._update_clock()
@@ -1523,9 +1523,6 @@ class AiBarWindow(Gtk.Window):
         tray_row.get_style_context().add_class("tray-row")
         tray_row.set_direction(Gtk.TextDirection.LTR)
         tray_row.pack_start(tray_flow, True, True, 0)
-        for item in self.config.get("tray", {}).get("items", []):
-            if item.get("type") == "screenshot":
-                tray_row.pack_start(self._build_status_button(item, compact=True), False, False, 0)
 
         self.window_flow = Gtk.FlowBox()
         self.window_flow.get_style_context().add_class("window-flow")
@@ -2262,29 +2259,18 @@ class AiBarWindow(Gtk.Window):
 
         return row
 
-    def _build_session_button(
-        self, button_config: dict[str, Any], color_index: int = 0, icon_only: bool = False
-    ) -> Gtk.Widget:
+    def _build_session_button(self, button_config: dict[str, Any], color_index: int = 0) -> Gtk.Widget:
         button = Gtk.Button()
         button.get_style_context().add_class("session-button")
         add_accent_color(button, color_index)
         button.set_relief(Gtk.ReliefStyle.NONE)
         button.set_tooltip_text(str(button_config.get("label", "")))
-        if button_config.get("action") == "reload":
-            button.connect("clicked", lambda _button: self._reload())
+        command = button_config["command"]
+        action = system_session_action(command)
+        if action is not None:
+            button.connect("clicked", lambda _button: self._launch_session_action(action))
         else:
-            command = button_config["command"]
-            action = system_session_action(command)
-            if action is not None:
-                button.connect(
-                    "clicked",
-                    lambda _button: self._launch_session_action(action),
-                )
-            else:
-                button.connect(
-                    "clicked",
-                    lambda _button: self._launch_session_command(command),
-                )
+            button.connect("clicked", lambda _button: self._launch_session_command(command))
 
         inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
         inner.set_halign(Gtk.Align.CENTER)
@@ -2298,8 +2284,7 @@ class AiBarWindow(Gtk.Window):
         label = Gtk.Label(label=str(button_config.get("label", "")))
         label.set_ellipsize(Pango.EllipsizeMode.END)
         label.set_max_width_chars(9)
-        if not icon_only:
-            inner.pack_start(label, False, False, 0)
+        inner.pack_start(label, False, False, 0)
 
         button.add(inner)
         return button

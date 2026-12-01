@@ -549,7 +549,7 @@ class ClockLayoutTests(unittest.TestCase):
         clock = window._build_clock()
         self.assertEqual(window.clock_details.get_children(),
                          [window.date_label, window.public_ip_link])
-        self.assertEqual(window.clock_box.get_children()[1:],
+        self.assertEqual(window.clock_box.get_children(),
                          [window.time_label, window.clock_details])
         self.assertEqual(window.clock_box.get_orientation(), Gtk.Orientation.HORIZONTAL)
         self.assertEqual(window.clock_details.get_orientation(), Gtk.Orientation.VERTICAL)
@@ -597,7 +597,7 @@ class ClockLayoutTests(unittest.TestCase):
         header = window._build_clock()
         host.add(header)
         host.show_all()
-        clock, tile = header.get_children()
+        clock, _screenshot, tile = header.get_children()
         self.assertIs(clock.get_child(), window.clock_box)
         self.assertEqual(window.clock_box.get_halign(), Gtk.Align.START)
         self.assertEqual(window.time_label.get_xalign(), 0)
@@ -672,22 +672,37 @@ class ClockLayoutTests(unittest.TestCase):
                     window._launch.assert_not_called()
 
     @patch("ai_bar.app.GLib.timeout_add_seconds")
-    def test_panel_reload_is_beside_time_and_keeps_its_action(self, _timeout):
+    def test_screenshot_is_to_the_left_of_window_tiling(self, _timeout):
         window = AiBarWindow.__new__(AiBarWindow)
         window.config = default_config()
-        window._reload = Mock()
         window._launch = Mock()
-        clock = window._build_clock()
-        self.addCleanup(clock.destroy)
-        button, time_label, details = window.clock_box.get_children()
-        self.assertEqual(button.get_tooltip_text(), "Reload")
-        self.assertEqual(len(button.get_child().get_children()), 1)
-        self.assertIs(time_label, window.time_label)
-        self.assertIs(details, window.clock_details)
-        self.assertEqual(button.get_valign(), Gtk.Align.CENTER)
-        button.emit("clicked")
-        window._reload.assert_called_once_with()
-        window._launch.assert_not_called()
+        host = Gtk.Window()
+        self.addCleanup(host.destroy)
+        header = window._build_clock()
+        host.add(header)
+        host.show_all()
+
+        clock, screenshot, tile = header.get_children()
+        self.assertEqual(clock.get_child().get_children(), [window.time_label, window.clock_details])
+        self.assertEqual(screenshot.get_tooltip_text(), "Screenshot")
+        self.assertTrue(screenshot.get_style_context().has_class("tray-icon-cell"))
+        self.assertEqual(screenshot.get_child().get_children()[0].get_icon_name()[0], "camera-photo-symbolic")
+        self.assertEqual(tile.get_tooltip_text(), "Affianca le finestre a chiocciola")
+        self.assertLess(screenshot.get_allocation().x, tile.get_allocation().x)
+        screenshot.clicked()
+        window._launch.assert_called_once_with(["/usr/bin/mate-screenshot", "--area"])
+
+    @patch("ai_bar.app.GLib.timeout_add_seconds")
+    def test_clock_omits_screenshot_when_unconfigured(self, _timeout):
+        window = AiBarWindow.__new__(AiBarWindow)
+        window.config = default_config()
+        window.config["tray"]["items"] = []
+        header = window._build_clock()
+        self.addCleanup(header.destroy)
+
+        clock, tile = header.get_children()
+        self.assertEqual(clock.get_child().get_children(), [window.time_label, window.clock_details])
+        self.assertEqual(tile.get_tooltip_text(), "Affianca le finestre a chiocciola")
 
     @patch("ai_bar.app.GLib.timeout_add_seconds")
     @patch("ai_bar.app.GLib.idle_add")
@@ -921,7 +936,7 @@ class ClockLayoutTests(unittest.TestCase):
         finally:
             control.destroy()
 
-    def test_volume_leaves_room_for_reload_and_three_status_buttons(self):
+    def test_volume_leaves_room_for_three_status_buttons(self):
         provider = Gtk.CssProvider()
         provider.load_from_data(CSS.encode())
         Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
@@ -929,9 +944,7 @@ class ClockLayoutTests(unittest.TestCase):
         window.volume_controls = []
         window.status_labels = []
         with patch("ai_bar.app.GLib.find_program_in_path", return_value="/opt/bin/wdict-live"):
-            widgets = [window._build_session_button(
-                {"label": "Reload", "icon": "view-refresh-symbolic", "action": "reload"}, icon_only=True
-            ), window._build_volume_control({"command": ["pavucontrol"]})]
+            widgets = [window._build_volume_control({"command": ["pavucontrol"]})]
         for icon in ("preferences-desktop-display-symbolic", "system-software-install-symbolic", "preferences-system-symbolic"):
             widgets.append(window._build_status_button({"icon": icon, "icon_only": True}))
         row = NaturalWrapBox(spacing=6)
@@ -950,17 +963,17 @@ class ClockLayoutTests(unittest.TestCase):
                     allocation.height = row.get_preferred_height_for_width(width).natural_height
                     row.size_allocate(allocation)
                     positions = [widget.get_allocation() for widget in widgets]
-                    volume_widths.append(positions[1].width)
+                    volume_widths.append(positions[0].width)
                     self.assertEqual(len({position.y for position in positions}), 1)
                     self.assertEqual(len({position.height for position in positions}), 1)
                     self.assertEqual(positions[-1].x + positions[-1].width, width)
-                    for index in (0, 2, 3, 4):
+                    for index in (1, 2, 3):
                         self.assertEqual(positions[index].width, fixed_widths[index])
             self.assertGreater(volume_widths[2], volume_widths[1])
             self.assertEqual(volume_widths[3], volume_widths[1])
             widgets[-1].hide()
             row.size_allocate(allocation)
-            self.assertEqual(widgets[1].get_allocated_width(), volume_widths[-1] + fixed_widths[-1] + 6)
+            self.assertEqual(widgets[0].get_allocated_width(), volume_widths[-1] + fixed_widths[-1] + 6)
         finally:
             row.destroy()
             Gtk.StyleContext.remove_provider_for_screen(Gdk.Screen.get_default(), provider)
@@ -999,7 +1012,7 @@ class ClockLayoutTests(unittest.TestCase):
     @patch("ai_bar.app.GLib.timeout_add_seconds")
     @patch("ai_bar.app.XEmbedTrayHost")
     @patch("ai_bar.app.XAppStatusIconHost")
-    def test_screenshot_is_at_the_right_end_of_the_tray_row(
+    def test_tray_and_status_rows_exclude_the_header_screenshot(
         self,
         _xapp_host,
         _xembed_host,
@@ -1036,20 +1049,16 @@ class ClockLayoutTests(unittest.TestCase):
         window.xapp_tray_host = None
         window._launch = Mock()
         status_area = window._build_tray_row()
+        self.addCleanup(status_area.destroy)
 
         status_flow = status_area.get_children()[0]
         volume_control, display_button, system_status = status_flow.get_children()
         battery_button, = system_status.get_children()
         self.assertEqual(system_status.get_orientation(), Gtk.Orientation.HORIZONTAL)
         tray_row = status_area.get_children()[1]
-        tray_flow, screenshot_button = tray_row.get_children()
+        tray_flow, = tray_row.get_children()
         self.assertEqual(tray_row.get_direction(), Gtk.TextDirection.LTR)
         self.assertTrue(tray_row.query_child_packing(tray_flow).expand)
-        self.assertFalse(tray_row.query_child_packing(screenshot_button).expand)
-        self.assertTrue(screenshot_button.get_style_context().has_class("tray-icon-cell"))
-        self.assertEqual(screenshot_button.get_tooltip_text(), "Screenshot")
-        screenshot_button.clicked()
-        window._launch.assert_called_once_with(["/usr/bin/mate-screenshot", "--area"])
         self.assertIsInstance(volume_control, Gtk.Box)
         self.assertIsInstance(status_flow, NaturalWrapBox)
         self.assertTrue(volume_control.get_hexpand())
@@ -1070,7 +1079,6 @@ class ClockLayoutTests(unittest.TestCase):
             separator.get_style_context().has_class("tray-window-separator")
         )
         self.assertIs(status_area.get_children()[3], window.window_flow)
-        status_area.destroy()
 
     def test_quick_launcher_tools_keep_icons_and_actions(self):
         window = AiBarWindow.__new__(AiBarWindow)
@@ -1740,19 +1748,6 @@ class ClockLayoutTests(unittest.TestCase):
         button.emit("clicked")
 
         window._switch_embedded_window.assert_called_once_with(["menugui"], "App")
-        button.destroy()
-
-    def test_reload_button_is_icon_only(self):
-        window = AiBarWindow.__new__(AiBarWindow)
-        window._reload = Mock()
-        button = window._build_session_button(
-            {"label": "Reload", "icon": "view-refresh-symbolic", "action": "reload"},
-            icon_only=True,
-        )
-        self.assertEqual(button.get_tooltip_text(), "Reload")
-        self.assertEqual(len(button.get_child().get_children()), 1)
-        button.emit("clicked")
-        window._reload.assert_called_once_with()
         button.destroy()
 
     def test_bottom_session_row_excludes_reload_and_preserves_shutdown_order(self):
