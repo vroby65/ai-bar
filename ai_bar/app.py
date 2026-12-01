@@ -1403,12 +1403,14 @@ class AiBarWindow(Gtk.Window):
         self.clock_box.pack_start(self.clock_details, False, False, 0)
         wrapper.add(self.clock_box)
         wrapper.connect("button-press-event", self._on_clock_button_press)
-        header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=16)
+        header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        wrapper.set_margin_end(16)
         header.pack_start(wrapper, False, False, 0)
         for item in self.config.get("tray", {}).get("items", []):
             if item.get("type") == "screenshot":
                 button = self._build_status_button(item, compact=True)
                 button.set_valign(Gtk.Align.CENTER)
+                button.set_margin_end(2)
                 header.pack_start(button, False, False, 0)
         header.pack_start(self._build_spiral_tile_button(), False, False, 0)
 

@@ -688,7 +688,11 @@ class ClockLayoutTests(unittest.TestCase):
         self.assertTrue(screenshot.get_style_context().has_class("tray-icon-cell"))
         self.assertEqual(screenshot.get_child().get_children()[0].get_icon_name()[0], "camera-photo-symbolic")
         self.assertEqual(tile.get_tooltip_text(), "Affianca le finestre a chiocciola")
-        self.assertLess(screenshot.get_allocation().x, tile.get_allocation().x)
+        clock_area = clock.get_allocation()
+        screenshot_area = screenshot.get_allocation()
+        tile_area = tile.get_allocation()
+        self.assertEqual(tile_area.x - (screenshot_area.x + screenshot_area.width), 2)
+        self.assertEqual(screenshot_area.x - (clock_area.x + clock_area.width), 16)
         screenshot.clicked()
         window._launch.assert_called_once_with(["/usr/bin/mate-screenshot", "--area"])
 
