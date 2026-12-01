@@ -23,7 +23,7 @@ if [ -z "${AI_BAR_BIN:-}" ]; then
         elif [ -x "$HOME/.local/bin/ai-bar" ]; then
             AI_BAR_BIN="$HOME/.local/bin/ai-bar"
         else
-            echo "ai-bar-openbox-session: comando ai-bar non trovato." >&2
+            echo "ai-bar-openbox-session: ai-bar command not found." >&2
             exit 1
         fi
     fi
@@ -111,7 +111,7 @@ run_ai_bar() {
         done
         trap - INT TERM
 
-        echo "ai-bar-openbox-session: ai-bar terminato (stato $ai_bar_status), riavvio..." >&2
+        echo "ai-bar-openbox-session: ai-bar exited with status $ai_bar_status. Restarting..." >&2
         sleep 1
     done
 
@@ -133,7 +133,7 @@ if [ "$ready_timeout" -gt 0 ]; then
     done
 fi
 if [ "$ready_timeout" -gt 0 ] && [ ! -e "$AI_BAR_READY_FILE" ]; then
-    echo "ai-bar-openbox-session: tray non pronta entro ${ready_timeout}s, avvio comunque Openbox." >&2
+    echo "ai-bar-openbox-session: tray startup timed out after ${ready_timeout}s. Starting Openbox..." >&2
 fi
 
 "$OPENBOX_SESSION" &

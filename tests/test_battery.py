@@ -43,7 +43,7 @@ class BatteryTests(unittest.TestCase):
             window._update_status_items()
             self.assertTrue(button.get_visible())
             self.assertEqual(window.battery_statuses[0][1].get_text(), "73%")
-            self.assertIn("in carica", button.get_tooltip_text())
+            self.assertIn("charging", button.get_tooltip_text())
             read_state.return_value = None
             window._update_status_items()
             self.assertFalse(button.get_visible())

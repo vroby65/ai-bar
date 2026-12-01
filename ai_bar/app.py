@@ -8,6 +8,7 @@ import os
 import re
 import shlex
 import signal
+import socket
 import subprocess
 import sys
 import threading
@@ -51,12 +52,13 @@ except Exception:  # pragma: no cover - exercised only on systems without Secret
 try:
     from Xlib import X, XK, display as xlib_display
     from Xlib.ext import record
-    from Xlib.protocol import rq
+    from Xlib.protocol import event as xlib_event, rq
 except Exception:  # pragma: no cover - exercised only on systems without python-xlib.
     X = None
     XK = None
     xlib_display = None
     record = None
+    xlib_event = None
     rq = None
 
 from .config import ConfigError, default_config, default_config_path, load_config
@@ -82,7 +84,7 @@ FAVICON_TIMEOUT_SECONDS = 5
 FAVICON_MAX_BYTES = 1 << 20
 ASKPASS_PATH = "/usr/local/bin/ai-bar-askpass"
 TERMINAL_FOREGROUND = "#f2f2ee"
-TERMINAL_BACKGROUND = "#151819"
+TERMINAL_BACKGROUND = "#2b2f32"
 TERMINAL_PALETTE = (
     "#3b4042",
     "#ff6b6b",
@@ -177,7 +179,7 @@ def script_message_text(result: Any) -> str:
 
 
 def clean_window_title(title: str) -> str:
-    return " ".join(title.split()) or "Finestra"
+    return " ".join(title.split()) or "Window"
 
 
 def application_id(value: str) -> str:
@@ -202,6 +204,9 @@ def application_ids_match(launcher_id: str, window_id: str) -> bool:
 
 
 def launcher_application_id(button_config: dict[str, Any]) -> str:
+    configured_id = button_config.get("app_id")
+    if isinstance(configured_id, str) and configured_id:
+        return application_id(configured_id)
     command = button_config.get("command")
     if isinstance(command, str):
         parts = shlex.split(command)
@@ -211,9 +216,31 @@ def launcher_application_id(button_config: dict[str, Any]) -> str:
     return application_id(str(executable))
 
 
+def pinned_window_command(app_id: str, pid: int) -> list[str]:
+    try:
+        process_executable = os.readlink(f"/proc/{pid}/exe")
+    except OSError:
+        process_executable = ""
+
+    process_id = application_id(process_executable) if process_executable else ""
+    for app_info in Gio.AppInfo.get_all():
+        desktop_id = app_info.get_id() or ""
+        executable_id = application_id(app_info.get_executable() or "")
+        if desktop_id and (
+            application_ids_match(desktop_id, app_id)
+            or application_ids_match(executable_id, app_id)
+            or (process_id and executable_id == process_id)
+        ):
+            return ["gtk-launch", desktop_id]
+
+    if process_executable:
+        return [process_executable]
+    return [app_id]
+
+
 def terminal_tab_label(command: str | list[str] | None) -> str:
     if not command:
-        return "Terminale"
+        return "Terminal"
     first = shlex.split(command)[0] if isinstance(command, str) else command[0]
     name = Path(first).name
     return {"ds-code": "DS Code"}.get(name, name.capitalize())
@@ -223,6 +250,12 @@ def webkit_data_directory() -> Path:
     data_home = os.environ.get("XDG_DATA_HOME")
     root = Path(data_home) if data_home else Path.home() / ".local" / "share"
     return root / "ai-bar" / "webkit"
+
+
+def webkit_cache_directory() -> Path:
+    cache_home = os.environ.get("XDG_CACHE_HOME")
+    root = Path(cache_home) if cache_home else Path.home() / ".cache"
+    return root / "ai-bar"
 
 
 def webkit_cookie_storage_path() -> Path:
@@ -265,11 +298,21 @@ def configuration_assistant_command(config_path: Path) -> list[str]:
     ]
 
 
-def find_window_by_xid(windows: list[Any], xid: int) -> Any | None:
-    for window in windows:
-        if int(window.get_xid()) == xid:
-            return window
-    return None
+def x11_pointer_inside_window(xid: int) -> bool:
+    if X is None or xlib_display is None:
+        return False
+    display = xlib_display.Display()
+    try:
+        window = display.screen().root
+        while window:
+            if window.id == xid:
+                return True
+            window = window.query_pointer().child
+        return False
+    except Exception:
+        return False
+    finally:
+        display.close()
 
 
 def focus_x11_window(xid: int) -> bool:
@@ -278,13 +321,18 @@ def focus_x11_window(xid: int) -> bool:
 
     display = None
     errors: list[Any] = []
+
+    def handle_error(error: Any, _request: Any) -> int:
+        errors.append(error)
+        return 1
+
     try:
         display = xlib_display.Display()
         window = display.create_resource_object("window", xid)
         window.set_input_focus(
             X.RevertToParent,
             X.CurrentTime,
-            onerror=errors.append,
+            onerror=handle_error,
         )
         display.sync()
         return not errors
@@ -293,6 +341,44 @@ def focus_x11_window(xid: int) -> bool:
     finally:
         if display is not None:
             display.close()
+
+
+def restore_x11_window(xid: int) -> None:
+    if X is None or xlib_display is None:
+        return
+    display = xlib_display.Display()
+    try:
+        window = display.create_resource_object("window", xid)
+        window.unmap()
+        window.reparent(display.screen().root, 0, 0)
+        window.map()
+        display.sync()
+    finally:
+        display.close()
+
+
+def release_x11_window(xid: int) -> bool:
+    if X is None or xlib_display is None:
+        return True
+
+    display = xlib_display.Display()
+    try:
+        window = display.create_resource_object("window", xid)
+        state = window.get_full_property(display.intern_atom("WM_STATE"), X.AnyPropertyType)
+        if state is None:
+            return True
+        # Withdraw the toplevel and let its window manager remove the frame
+        # before Gtk.Socket reparents it. Otherwise Openbox can undo the embed.
+        root = display.screen().root
+        window.unmap()
+        root.send_event(
+            xlib_event.UnmapNotify(event=root, window=window, from_configure=False),
+            event_mask=X.SubstructureNotifyMask | X.SubstructureRedirectMask,
+        )
+        display.flush()
+        return False
+    finally:
+        display.close()
 
 
 def centered_position(area: Any, width: int, height: int) -> tuple[int, int]:
@@ -352,7 +438,7 @@ def place_window(window: Any, area: Any | None, maximize: bool) -> None:
                 Wnck.WindowMoveResizeMask.X | Wnck.WindowMoveResizeMask.Y,
                 x, y, -1, -1)
         except Exception as exc:
-            print(f"ai-bar: finestra non spostata: {exc}", file=sys.stderr)
+            print(f"ai-bar: could not move the window: {exc}", file=sys.stderr)
     if maximize:
         window.maximize()
 
@@ -388,12 +474,8 @@ class WindowInfo:
     active: bool
     icon: Any | None = None
     app_id: str = ""
-
-
-@dataclass(frozen=True)
-class BatteryState:
-    percent: int
-    status: str
+    pid: int = 0
+    app_name: str = ""
 
 
 @dataclass(frozen=True)
@@ -402,9 +484,15 @@ class VolumeState:
     muted: bool
 
 
+@dataclass(frozen=True)
+class BatteryState:
+    percent: int
+    status: str
+
+
 class RecordingAreaSelector(Gtk.Dialog):
     def __init__(self) -> None:
-        super().__init__(title="Trascina per selezionare l'area da registrare — Esc per annullare",
+        super().__init__(title="Drag to select the recording area. Press Esc to cancel.",
                          type=Gtk.WindowType.POPUP)
         root = Gdk.get_default_root_window()
         self.width, self.height = root.get_width(), root.get_height()
@@ -518,13 +606,13 @@ class X11WindowCycle:
                 )
             self.display.sync()
             if errors:
-                raise RuntimeError("Maiusc+Tab già assegnato da un'altra applicazione")
+                raise RuntimeError("Shift+Tab is already assigned to another application")
             self.watch_id = GLib.io_add_watch(
                 self.display.fileno(), GLib.IO_IN, self._on_events,
             )
             return True
         except Exception as exc:
-            print(f"ai-bar: cambio finestra Maiusc+Tab disattivato: {exc}", file=sys.stderr)
+            print(f"ai-bar: Shift+Tab window switching is disabled: {exc}", file=sys.stderr)
             self.stop()
             return False
 
@@ -545,18 +633,25 @@ class X11WindowCycle:
 
 
 class X11SuperToggle:
-    def __init__(self, callback: Callable[[], None]) -> None:
+    def __init__(
+        self, callback: Callable[[], None], powerdown_callback: Callable[[], None],
+        button_callback: Callable[[], bool] | None = None,
+    ) -> None:
         self.callback = callback
+        self.powerdown_callback = powerdown_callback
+        self.button_callback = button_callback
         self.display: Any = None
         self.keycodes: set[int] = set()
+        self.powerdown_keycode = 0
         self.context: Any = None
         self.thread: threading.Thread | None = None
         self.super_keys_down: set[int] = set()
         self.super_interrupted = False
+        self.powerdown_triggered = False
 
     def start(self) -> bool:
         if X is None or XK is None or xlib_display is None or record is None or rq is None:
-            print("ai-bar: python-xlib non disponibile, toggle Super disattivato.", file=sys.stderr)
+            print("ai-bar: Super key toggle is disabled because python-xlib is unavailable.", file=sys.stderr)
             return False
 
         try:
@@ -565,6 +660,9 @@ class X11SuperToggle:
                 keycode = self.display.keysym_to_keycode(XK.string_to_keysym(key_name))
                 if keycode:
                     self.keycodes.add(int(keycode))
+            self.powerdown_keycode = int(
+                self.display.keysym_to_keycode(XK.string_to_keysym("x"))
+            )
 
             if not self.keycodes:
                 self.display.close()
@@ -581,7 +679,7 @@ class X11SuperToggle:
                         "ext_requests": (0, 0, 0, 0),
                         "ext_replies": (0, 0, 0, 0),
                         "delivered_events": (0, 0),
-                        "device_events": (X.KeyPress, X.KeyRelease),
+                        "device_events": (X.KeyPress, X.ButtonPress),
                         "errors": (0, 0),
                         "client_started": False,
                         "client_died": False,
@@ -592,7 +690,7 @@ class X11SuperToggle:
             self.thread.start()
             return True
         except Exception as exc:
-            print(f"ai-bar: toggle Super disattivato: {exc}", file=sys.stderr)
+            print(f"ai-bar: Super key toggle is disabled: {exc}", file=sys.stderr)
             self.stop()
             return False
 
@@ -608,8 +706,10 @@ class X11SuperToggle:
         self.thread = None
 
         self.keycodes.clear()
+        self.powerdown_keycode = 0
         self.super_keys_down.clear()
         self.super_interrupted = False
+        self.powerdown_triggered = False
         self.context = None
         self.display = None
 
@@ -640,6 +740,10 @@ class X11SuperToggle:
             self._handle_event(event)
 
     def _handle_event(self, event: Any) -> None:
+        if event.type == X.ButtonPress:
+            if self.button_callback is not None:
+                GLib.idle_add(self.button_callback)
+            return
         keycode = int(event.detail)
         if keycode in self.keycodes:
             if event.type == X.KeyPress:
@@ -652,19 +756,167 @@ class X11SuperToggle:
                 self.super_keys_down.discard(keycode)
                 if not self.super_keys_down:
                     self.super_interrupted = False
+                    self.powerdown_triggered = False
                 return
 
         if event.type == X.KeyPress and self.super_keys_down:
             self.super_interrupted = True
+            if (
+                keycode == self.powerdown_keycode
+                and not self.powerdown_triggered
+                and not event.state & (X.ShiftMask | X.ControlMask | X.Mod1Mask)
+            ):
+                self.powerdown_triggered = True
+                GLib.idle_add(self.powerdown_callback)
 
     def _emit_callback(self) -> bool:
         self.callback()
         return False
 
 
+ACCENT_COLOR_CLASSES = (
+    "accent-blue",
+    "accent-orange",
+    "accent-green",
+    "accent-violet",
+    "accent-yellow",
+    "accent-teal",
+    "accent-pink",
+    "accent-red",
+)
+
+
+def add_accent_color(widget: Gtk.Widget, index: int) -> None:
+    widget.get_style_context().add_class(
+        ACCENT_COLOR_CLASSES[index % len(ACCENT_COLOR_CLASSES)]
+    )
+
+
+class ToolNotebook(Gtk.Notebook):
+    __gtype_name__ = "AiBarToolNotebook"
+
+    def do_get_preferred_width(self) -> tuple[int, int]:
+        # Tool content must fit the panel rather than enlarge its dock.
+        return 0, 0
+
+    def do_get_preferred_height(self) -> tuple[int, int]:
+        # Keep bottom controls visible even when an embedded client is taller.
+        return 0, 0
+
+    def do_get_preferred_height_for_width(self, width: int) -> tuple[int, int]:
+        return 0, 0
+
+
+class EmbeddedSocket(Gtk.Socket):
+    __gtype_name__ = "AiBarEmbeddedSocket"
+
+    def do_get_preferred_height(self) -> tuple[int, int]:
+        # A client's minimum height must not escape its notebook allocation.
+        return 0, 0
+
+
+class NaturalWrapBox(Gtk.Fixed):
+    __gtype_name__ = "AiBarNaturalWrapBox"
+
+    def __init__(self, spacing: int = 0) -> None:
+        super().__init__()
+        self.spacing = spacing
+
+    def do_get_request_mode(self) -> Gtk.SizeRequestMode:
+        return Gtk.SizeRequestMode.HEIGHT_FOR_WIDTH
+
+    def do_get_preferred_width(self) -> tuple[int, int]:
+        widths = [
+            child.get_preferred_width()
+            for child in self.get_children()
+            if child.get_visible()
+        ]
+        if not widths:
+            return 0, 0
+        minimum = max(width[0] for width in widths)
+        natural = sum(width[1] for width in widths) + self.spacing * (
+            len(widths) - 1
+        )
+        return minimum, natural
+
+    def _rows(self, width: int) -> list[list[tuple[Gtk.Widget, int]]]:
+        available = max(1, width)
+        rows: list[list[tuple[Gtk.Widget, int]]] = []
+        row: list[tuple[Gtk.Widget, int]] = []
+        row_width = 0
+        for child in self.get_children():
+            if not child.get_visible():
+                continue
+            minimum, natural = child.get_preferred_width()
+            child_width = min(minimum if child.get_hexpand() else natural, available)
+            required = (
+                child_width if not row else row_width + self.spacing + child_width
+            )
+            if row and required > available:
+                rows.append(row)
+                row = []
+                row_width = 0
+            row.append((child, child_width))
+            row_width = (
+                child_width
+                if len(row) == 1
+                else row_width + self.spacing + child_width
+            )
+        if row:
+            rows.append(row)
+        for row in rows:
+            expanding = [index for index, (child, _width) in enumerate(row) if child.get_hexpand()]
+            if not expanding:
+                continue
+            extra = available - sum(child_width for _child, child_width in row) - self.spacing * (len(row) - 1)
+            share, remainder = divmod(extra, len(expanding))
+            for offset, index in enumerate(expanding):
+                child, child_width = row[index]
+                row[index] = (child, child_width + share + (offset < remainder))
+        return rows
+
+    def do_get_preferred_height(self) -> tuple[int, int]:
+        _minimum_width, natural_width = self.do_get_preferred_width()
+        return self.do_get_preferred_height_for_width(natural_width)
+
+    def do_get_preferred_height_for_width(self, width: int) -> tuple[int, int]:
+        minimum = 0
+        natural = 0
+        rows = self._rows(width)
+        for row in rows:
+            heights = [
+                child.get_preferred_height_for_width(child_width)
+                for child, child_width in row
+            ]
+            minimum += max(height[0] for height in heights)
+            natural += max(height[1] for height in heights)
+        gaps = self.spacing * max(0, len(rows) - 1)
+        return minimum + gaps, natural + gaps
+
+    def do_size_allocate(self, allocation: Gdk.Rectangle) -> None:
+        self.set_allocation(allocation)
+        y = allocation.y
+        for row in self._rows(allocation.width):
+            heights = [
+                child.get_preferred_height_for_width(child_width)[1]
+                for child, child_width in row
+            ]
+            row_height = max(heights)
+            x = allocation.x
+            for child, child_width in row:
+                child_allocation = Gdk.Rectangle()
+                child_allocation.x = x
+                child_allocation.y = y
+                child_allocation.width = child_width
+                child_allocation.height = row_height
+                child.size_allocate(child_allocation)
+                x += child_width + self.spacing
+            y += row_height + self.spacing
+
+
 CSS = """
 #ai-bar {
-  background: #151819;
+  background: #2b2f32;
   color: #f2f2ee;
 }
 
@@ -697,37 +949,91 @@ CSS = """
   margin-top: 2px;
 }
 
-button.status-button,
-button.window-button,
-button.launcher-button,
-button.session-button {
-  background: #242829;
-  border: 1px solid #303638;
-  border-radius: 6px;
-  color: #f2f2ee;
+button {
+  background-color: #45a9e6;
+  background-image: none;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 5px;
+  box-shadow: none;
+  color: #17191a;
   padding: 6px;
 }
 
-button.status-button:hover,
-button.window-button:hover,
-button.launcher-button:hover,
-button.session-button:hover {
-  background: #2d3335;
-  border-color: #4c8f72;
+button:hover {
+  border-color: rgba(255, 255, 255, 0.48);
 }
 
-button.window-button.active-window {
-  background: #314238;
-  border-color: #63b68e;
+#ai-bar button:focus {
+  outline-color: #ffea00;
+  outline-style: solid;
+  outline-width: 2px;
+  outline-offset: -3px;
 }
 
-button.window-button.open-window {
-  border-color: #63b68e;
+button:active,
+button:checked {
+  border-color: rgba(0, 0, 0, 0.42);
+  box-shadow: none;
 }
 
+button.clock-tiling {
+  background-color: transparent;
+  border: 0;
+  color: #f2f2ee;
+  padding: 7px 3px;
+}
+
+button.accent-blue {
+  background-color: #45a9e6;
+}
+
+button.accent-orange {
+  background-color: #f58a43;
+}
+
+button.accent-green {
+  background-color: #55c878;
+}
+
+button.accent-violet {
+  background-color: #9a72df;
+}
+
+button.accent-yellow {
+  background-color: #e7c84c;
+}
+
+button.accent-teal {
+  background-color: #36c3b0;
+}
+
+button.accent-pink {
+  background-color: #e96aa7;
+}
+
+button.accent-red {
+  background-color: #e75d62;
+}
+
+button.launcher-button,
+button.session-button {
+  border-radius: 10px;
+}
+
+button.launcher-button {
+  min-height: 48px;
+}
+
+button.window-button.pinned-window,
 button.launcher-button.active-launcher {
-  background: #314238;
-  border-color: #63b68e;
+  border-color: #f2f2ee;
+  border-width: 2px;
+}
+
+.window-flow flowboxchild.open-window,
+.window-flow flowboxchild.grouped-window {
+  border-bottom: 2px solid #ffea00;
+  padding-bottom: 3px;
 }
 
 button.launcher-button.detached-launcher {
@@ -750,46 +1056,62 @@ button.status-button {
 }
 
 .volume-control {
-  background: #242829;
-  border: 1px solid #303638;
-  border-radius: 6px;
-  padding: 3px 5px;
+  background-color: #36c3b0;
+  background-image: none;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 5px;
+  box-shadow: none;
+  color: #17191a;
+  padding: 1px 3px;
 }
 
 button.volume-mute-button,
+button.volume-dictation-button,
 button.volume-settings-button {
-  background: transparent;
-  border: 0;
   border-radius: 4px;
+  padding: 2px;
+}
+
+button.page-action-button {
+  background-color: transparent;
+  background-image: none;
+  border: 0;
+  box-shadow: none;
+  color: #f2f2ee;
   padding: 3px;
 }
 
-button.volume-mute-button:hover,
-button.volume-settings-button:hover {
-  background: #2d3335;
+button.page-action-button:hover,
+button.page-action-button:active,
+button.page-action-button:checked {
+  background-color: transparent;
+  border: 0;
+  box-shadow: none;
 }
 
 button.quick-launcher-button {
-  background: transparent;
+  background-color: transparent;
+  background-image: none;
   border: 0;
-  border-radius: 4px;
+  box-shadow: none;
+  color: #f2f2ee;
   padding: 3px;
 }
 
-button.quick-launcher-button:hover {
-  background: #2d3335;
+button.quick-launcher-button:hover,
+button.quick-launcher-button:active,
+button.quick-launcher-button:checked {
+  background-color: transparent;
+  border: 0;
+  box-shadow: none;
 }
 
 scale.volume-slider {
-  min-width: 100px;
+  min-width: 48px;
 }
 
 .volume-percent {
-  min-width: 38px;
-}
-
-button.launcher-button {
-  min-height: 48px;
+  min-width: 28px;
 }
 
 button.launcher-button.icon-only-launcher {
@@ -804,6 +1126,12 @@ button.launcher-button.icon-only-launcher {
   margin-bottom: 0;
 }
 
+.tray-row {
+  border-top: 1px solid #4a5054;
+  margin-top: 3px;
+  padding-top: 7px;
+}
+
 .tray-window-separator {
   background-color: #c0c0c0;
 }
@@ -813,21 +1141,35 @@ button.launcher-button.icon-only-launcher {
 }
 
 .tray-icon-cell {
-  background: transparent;
+  background-color: transparent;
+  background-image: none;
   border: 0;
-  border-radius: 6px;
+  box-shadow: none;
+  color: #f2f2ee;
   min-height: 24px;
   min-width: 24px;
   padding: 2px;
 }
 
+button.tray-icon-cell:hover,
+button.tray-icon-cell:active,
+button.tray-icon-cell:checked {
+  background-color: transparent;
+  border: 0;
+  box-shadow: none;
+}
+
 .terminal-wrap {
-  border-top: 1px solid #303638;
+  border-top: 1px solid #17191a;
+  border-left: 1px solid #17191a;
+  border-right: 1px solid #4a5054;
+  border-bottom: 1px solid #4a5054;
+  box-shadow: none;
   margin-top: 2px;
 }
 
 .resize-handle {
-  background: #252a2c;
+  background: #3a3f42;
   min-width: 6px;
 }
 
@@ -896,7 +1238,7 @@ class AiBarWindow(Gtk.Window):
         self.launch_monitor_warning_shown = False
         self.resize_drag: tuple[int, float] | None = None
 
-        self._configure_webkit_cookie_persistence()
+        self._configure_webkit_persistence()
 
         panel = self.config["panel"]
         self.set_name("ai-bar")
@@ -916,6 +1258,7 @@ class AiBarWindow(Gtk.Window):
         self.add(self._build_content())
         self.show_all()
         self._start_ssh_tray()
+        self._update_status_items()
 
     def _start_ssh_tray(self) -> None:
         if not isinstance(self.get_display(), GdkX11.X11Display) or find_spec("sshserver") is None:
@@ -928,12 +1271,21 @@ class AiBarWindow(Gtk.Window):
         panel_lifetime = self.ssh_tray.get_stdin_pipe()
         self.connect("destroy", lambda _window: panel_lifetime.close(None))
 
-    def _configure_webkit_cookie_persistence(self) -> None:
+    def _configure_webkit_persistence(self) -> None:
         if WebKit2 is None:
             return
 
-        self.web_context = WebKit2.WebContext.get_default()
-        cookie_manager = self.web_context.get_website_data_manager().get_cookie_manager()
+        data_directory = webkit_data_directory().parent
+        cache_directory = webkit_cache_directory()
+        data_directory.mkdir(parents=True, exist_ok=True)
+        cache_directory.mkdir(parents=True, exist_ok=True)
+        data_manager = WebKit2.WebsiteDataManager(
+            base_data_directory=str(data_directory),
+            base_cache_directory=str(cache_directory),
+        )
+        self.web_context = WebKit2.WebContext.new_with_website_data_manager(
+            data_manager)
+        cookie_manager = data_manager.get_cookie_manager()
         cookie_path = webkit_cookie_storage_path()
         cookie_path.parent.mkdir(parents=True, exist_ok=True)
         cookie_manager.set_persistent_storage(
@@ -956,8 +1308,7 @@ class AiBarWindow(Gtk.Window):
 
         content.pack_start(self._build_clock(), False, False, 0)
         content.pack_start(self._build_tray_row(), False, False, 0)
-        if self.config.get("quick_launchers"):
-            content.pack_start(self._build_quick_launcher_bar(), False, False, 0)
+        content.pack_start(self._build_quick_launcher_bar(), False, False, 0)
 
         for group in self.config.get("launcher_groups", []):
             internal_buttons = [
@@ -972,7 +1323,7 @@ class AiBarWindow(Gtk.Window):
                     0,
                 )
 
-        self.terminal_notebook = Gtk.Notebook()
+        self.terminal_notebook = ToolNotebook()
         self.terminal_notebook.get_style_context().add_class("terminal-wrap")
         self.terminal_notebook.set_show_tabs(False)
         self.terminal_notebook.set_scrollable(True)
@@ -1010,7 +1361,9 @@ class AiBarWindow(Gtk.Window):
         return root
 
     def _build_clock(self) -> Gtk.Widget:
-        wrapper = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        wrapper = Gtk.EventBox()
+        wrapper.set_visible_window(False)
+        wrapper.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
         self.clock_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=CLOCK_HORIZONTAL_SPACING)
         self.clock_box.set_halign(Gtk.Align.START)
         self.time_label = Gtk.Label()
@@ -1019,40 +1372,77 @@ class AiBarWindow(Gtk.Window):
         self.date_label.get_style_context().add_class("clock-date")
         self.time_label.set_xalign(0)
         self.date_label.set_xalign(0)
-        self.public_ip_label = Gtk.Label(label="IP: —")
-        self.public_ip_label.set_xalign(0)
-        self.public_ip_label.get_style_context().add_class("clock-date")
+        self.public_ip_label = Gtk.Label(label="Public IP: —")
+        self.local_ip_label = Gtk.Label(label="Local IP: —")
+        self.ip_stack = Gtk.Stack()
+        for label in (self.public_ip_label, self.local_ip_label):
+            label.set_xalign(0)
+            label.get_style_context().add_class("clock-date")
+            self.ip_stack.add(label)
         self.clock_details = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=CLOCK_VERTICAL_SPACING)
         self.clock_details.set_valign(Gtk.Align.CENTER)
         self.clock_details.pack_start(self.date_label, False, False, 0)
+        # The stack has its own GDK window, so the event box needs one too.
         self.public_ip_link = Gtk.EventBox()
-        self.public_ip_link.set_visible_window(False)
         self.public_ip_link.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
-        self.public_ip_link.set_tooltip_text("Apri LibreSpeed nel browser")
-        self.public_ip_link.add(self.public_ip_label)
+        self.public_ip_link.set_tooltip_text("Open the network menu")
+        self.public_ip_link.add(self.ip_stack)
+        self.public_ip_menu = Gtk.Menu()
+        for label, command in (
+            ("LibreSpeed", ["gtk-launch", "chrome-nbiekbfobbodclgbbjnmabmomekfpaap-Default.desktop"]),
+            ("FRITZ!Box", ["google-chrome", "--app=http://192.168.178.1/"]),
+            ("FritzMonitor", ["google-chrome", "--app=http://127.0.0.1:8090/"]),
+        ):
+            item = Gtk.MenuItem(label=label)
+            item.connect("activate", lambda _item, args: self._launch(args), command)
+            self.public_ip_menu.append(item)
+        self.public_ip_menu.attach_to_widget(self.public_ip_link, None)
         self.public_ip_link.connect("button-press-event", self._on_public_ip_button_press)
         self.clock_details.pack_start(self.public_ip_link, False, False, 0)
-        for button_config in self.config.get("session_buttons", []):
-            if button_config.get("action") == "reload":
-                button = self._build_session_button(button_config, icon_only=True)
-                button.set_valign(Gtk.Align.CENTER)
-                self.clock_box.pack_start(button, False, False, 0)
         self.clock_box.pack_start(self.time_label, False, False, 0)
         self.clock_box.pack_start(self.clock_details, False, False, 0)
         wrapper.add(self.clock_box)
+        wrapper.connect("button-press-event", self._on_clock_button_press)
+        header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        wrapper.set_halign(Gtk.Align.START)
+        wrapper.set_margin_end(16)
+        header.pack_start(wrapper, True, True, 0)
+        for item in self.config.get("tray", {}).get("items", []):
+            if item.get("type") == "screenshot":
+                button = self._build_status_button(item, compact=True)
+                button.set_valign(Gtk.Align.CENTER)
+                header.pack_start(button, False, False, 0)
+        header.pack_start(self._build_spiral_tile_button(), False, False, 0)
 
         self._update_clock()
         GLib.timeout_add_seconds(1, self._update_clock)
         self.public_ip_active = True
         self._refresh_public_ip()
         self.public_ip_timeout_id = GLib.timeout_add_seconds(60, self._refresh_public_ip)
+        self.ip_toggle_timeout_id = GLib.timeout_add(3000, self._toggle_ip)
         wrapper.connect("destroy", self._stop_public_ip)
-        return wrapper
+        return header
 
-    def _on_public_ip_button_press(self, _widget: Gtk.Widget, event: Gdk.EventButton) -> bool:
-        if event.button != 1:
+    def _toggle_ip(self) -> bool:
+        if self.ip_stack.get_visible_child() is self.public_ip_label:
+            try:
+                # Let the kernel select the outgoing IPv4 without sending a packet.
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as connection:
+                    connection.connect(("1.1.1.1", 53))
+                    address = connection.getsockname()[0]
+            except OSError:
+                address = "—"
+            self.local_ip_label.set_text(f"Local IP: {address}")
+            self.ip_stack.set_visible_child(self.local_ip_label)
+        else:
+            self.ip_stack.set_visible_child(self.public_ip_label)
+        return True
+
+    def _on_public_ip_button_press(self, widget: Gtk.Widget, event: Gdk.EventButton) -> bool:
+        if event.button not in (1, 3):
             return False
-        self._launch(["xdg-open", "https://librespeed.org/"])
+        self.public_ip_menu.show_all()
+        self.public_ip_menu.popup_at_widget(widget, Gdk.Gravity.SOUTH_WEST, Gdk.Gravity.NORTH_WEST, event)
         return True
 
     def _refresh_public_ip(self) -> bool:
@@ -1072,7 +1462,7 @@ class AiBarWindow(Gtk.Window):
 
     def _show_public_ip(self, address: str, latency_ms: float | None) -> bool:
         if self.public_ip_active:
-            self.public_ip_label.set_text(f"IP: {address}")
+            self.public_ip_label.set_text(f"Public IP: {address}")
             state = "slow" if latency_ms is None or latency_ms > 800 else (
                 "medium" if latency_ms > 200 else "fast")
             style = self.public_ip_label.get_style_context()
@@ -1080,37 +1470,37 @@ class AiBarWindow(Gtk.Window):
                 style.remove_class(f"connection-{name}")
             style.add_class(f"connection-{state}")
             self.public_ip_label.set_tooltip_text(
-                "Connessione non disponibile" if latency_ms is None else
-                f"Risposta HTTPS: {latency_ms:.0f} ms (api.ipify.org)")
+                "Connection unavailable" if latency_ms is None else
+                f"HTTPS response: {latency_ms:.0f} ms (api.ipify.org)")
         return False
 
     def _stop_public_ip(self, _widget: Gtk.Widget) -> None:
         self.public_ip_active = False
         GLib.source_remove(self.public_ip_timeout_id)
+        GLib.source_remove(self.ip_toggle_timeout_id)
+
+    def _on_clock_button_press(self, _widget: Gtk.Widget, event: Gdk.EventButton) -> bool:
+        command = self.config.get("clock", {}).get("command")
+        if event.button != 1 or command is None:
+            return False
+        self._launch(command)
+        return True
 
     def _build_tray_row(self) -> Gtk.Widget:
         status_area = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         status_area.get_style_context().add_class("status-area")
 
-        status_flow = Gtk.FlowBox()
+        status_flow = NaturalWrapBox(spacing=6)
         status_flow.get_style_context().add_class("status-flow")
-        status_flow.set_selection_mode(Gtk.SelectionMode.NONE)
-        status_flow.set_min_children_per_line(1)
-        status_flow.set_max_children_per_line(20)
-        status_flow.set_column_spacing(6)
-        status_flow.set_row_spacing(6)
         status_flow.set_direction(Gtk.TextDirection.LTR)
 
         for item in self.config.get("tray", {}).get("items", []):
             if item.get("type") == "screenshot":
                 continue
-            if item.get("type") == "volume":
-                self._add_flow_child(status_flow, self._build_configuration_assistant_button())
-            self._add_flow_child(status_flow, self._build_status_button(item))
-
+            status_flow.add(self._build_status_button(item))
         system_status = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         system_status.pack_start(self._build_battery_status(), False, False, 0)
-        self._add_flow_child(status_flow, system_status)
+        status_flow.add(system_status)
 
         tray_flow = Gtk.FlowBox()
         tray_flow.get_style_context().add_class("status-flow")
@@ -1126,20 +1516,15 @@ class AiBarWindow(Gtk.Window):
             tray_flow,
             icon_size,
             str(self.config["panel"].get("side", "left")),
+            self._activate_tray_window,
         )
         if self.config.get("tray", {}).get("xembed", True):
-            self.tray_host = XEmbedTrayHost(tray_flow, icon_size)
+            self.tray_host = XEmbedTrayHost(tray_flow, icon_size, self._activate_tray_window)
 
         tray_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        tray_row.get_style_context().add_class("tray-row")
+        tray_row.set_direction(Gtk.TextDirection.LTR)
         tray_row.pack_start(tray_flow, True, True, 0)
-        tools = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        tools.set_direction(Gtk.TextDirection.LTR)
-        for item in self.config.get("tray", {}).get("items", []):
-            if item.get("type") == "screenshot":
-                tools.pack_start(self._build_status_button(item, compact=True), False, False, 0)
-        tools.pack_start(self._build_screen_recording_button(), False, False, 0)
-        tools.pack_start(self._build_spiral_tile_button(), False, False, 0)
-        tray_row.pack_end(tools, False, False, 0)
 
         self.window_flow = Gtk.FlowBox()
         self.window_flow.get_style_context().add_class("window-flow")
@@ -1177,13 +1562,23 @@ class AiBarWindow(Gtk.Window):
 
         button = Gtk.Button()
         button.get_style_context().add_class("tray-icon-cell" if compact else "status-button")
+        color_index = {
+            "display": 5,
+            "screenshot": 1,
+            "wifi": 2,
+        }.get(str(item.get("type", "")), 4)
+        if not compact:
+            add_accent_color(button, color_index)
         button.set_tooltip_text(str(item.get("label", "")))
         button.set_relief(Gtk.ReliefStyle.NONE)
 
         inner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
         icon_name = item.get("icon")
         if icon_name:
-            image = Gtk.Image.new_from_icon_name(str(icon_name), Gtk.IconSize.MENU if compact else Gtk.IconSize.BUTTON)
+            image = Gtk.Image.new_from_icon_name(
+                str(icon_name), Gtk.IconSize.MENU if compact else Gtk.IconSize.BUTTON)
+            if compact:
+                image.set_pixel_size(16)
             inner.pack_start(image, False, False, 0)
 
         if not compact and not item.get("icon_only", False):
@@ -1209,6 +1604,7 @@ class AiBarWindow(Gtk.Window):
     def _build_battery_status(self) -> Gtk.Widget:
         button = Gtk.Button()
         button.get_style_context().add_class("status-button")
+        add_accent_color(button, 4)
         button.set_relief(Gtk.ReliefStyle.NONE)
         icon = Gtk.Image()
         label = Gtk.Label(label="")
@@ -1222,17 +1618,29 @@ class AiBarWindow(Gtk.Window):
         return button
 
     def _build_volume_control(self, item: dict[str, Any]) -> Gtk.Widget:
-        control = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
+        control = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
         control.get_style_context().add_class("volume-control")
         control.set_hexpand(True)
 
         mute_button = Gtk.Button()
         mute_button.get_style_context().add_class("volume-mute-button")
+        add_accent_color(mute_button, 2)
         mute_button.set_relief(Gtk.ReliefStyle.NONE)
-        mute_button.set_tooltip_text("Attiva o disattiva l'audio")
+        mute_button.set_tooltip_text("Mute or unmute audio")
         mute_button.connect("clicked", self._on_volume_mute_clicked)
         icon = Gtk.Image.new_from_icon_name("audio-volume-muted-symbolic", Gtk.IconSize.BUTTON)
         mute_button.add(icon)
+
+        dictation = GLib.find_program_in_path("wdict-live")
+        if dictation:
+            microphone = Gtk.Button.new_from_icon_name("audio-input-microphone-symbolic", Gtk.IconSize.BUTTON)
+            microphone.get_style_context().add_class("volume-dictation-button")
+            add_accent_color(microphone, 3)
+            microphone.set_relief(Gtk.ReliefStyle.NONE)
+            microphone.set_tooltip_text("Open voice dictation")
+            microphone.connect("clicked", lambda _button: self._launch([dictation]))
+            control.pack_start(microphone, False, False, 0)
+
         control.pack_start(mute_button, False, False, 0)
 
         scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 1)
@@ -1252,8 +1660,9 @@ class AiBarWindow(Gtk.Window):
         if command:
             settings_button = Gtk.Button()
             settings_button.get_style_context().add_class("volume-settings-button")
+            add_accent_color(settings_button, 1)
             settings_button.set_relief(Gtk.ReliefStyle.NONE)
-            settings_button.set_tooltip_text("Impostazioni audio")
+            settings_button.set_tooltip_text("Audio settings")
             settings_button.add(
                 Gtk.Image.new_from_icon_name("preferences-system-symbolic", Gtk.IconSize.MENU)
             )
@@ -1263,22 +1672,13 @@ class AiBarWindow(Gtk.Window):
         self.volume_controls.append((scale, label, icon))
         return control
 
-    def _build_configuration_assistant_button(self) -> Gtk.Widget:
-        button = Gtk.Button()
-        button.get_style_context().add_class("status-button")
-        button.set_relief(Gtk.ReliefStyle.NONE)
-        button.set_tooltip_text("Configura AI-bar con un agente")
-        button.add(Gtk.Image.new_from_icon_name("document-edit-symbolic", Gtk.IconSize.MENU))
-        button.connect("clicked", lambda _button: self._open_configuration_assistant())
-        return button
-
     def _build_spiral_tile_button(self) -> Gtk.Widget:
         button = Gtk.Button()
-        button.get_style_context().add_class("tray-icon-cell")
+        button.get_style_context().add_class("clock-tiling")
         button.set_relief(Gtk.ReliefStyle.NONE)
-        button.set_tooltip_text("Affianca le finestre a chiocciola")
+        button.set_tooltip_text("Tile windows in a spiral")
         image = Gtk.Image.new_from_icon_name("view-grid-symbolic", Gtk.IconSize.MENU)
-        image.set_pixel_size(16)
+        image.set_pixel_size(20)
         button.add(image)
         button.connect("clicked", self._tile_windows_spiral)
         return button
@@ -1287,35 +1687,76 @@ class AiBarWindow(Gtk.Window):
         self.recording_button = Gtk.Button()
         self.recording_button.get_style_context().add_class("tray-icon-cell")
         self.recording_button.set_relief(Gtk.ReliefStyle.NONE)
-        self.recording_button.set_tooltip_text("Registra lo schermo")
+        self.recording_button.set_tooltip_text("Record the screen")
         self.recording_button.add(Gtk.Image.new_from_icon_name(
             "media-record-symbolic", Gtk.IconSize.MENU))
         self.recording_button.connect("clicked", self._toggle_screen_recording)
         return self.recording_button
 
+    def _sync_filesystems(self, button: Gtk.Button) -> None:
+        try:
+            process = Gio.Subprocess.new(["sync"], Gio.SubprocessFlags.NONE)
+        except GLib.Error as exc:
+            self._show_error(f"Could not start sync: {exc}")
+            return
+
+        dialog = Gtk.MessageDialog(
+            transient_for=self,
+            modal=False,
+            destroy_with_parent=True,
+            message_type=Gtk.MessageType.INFO,
+            buttons=Gtk.ButtonsType.NONE,
+            title="Sync",
+            text="Syncing filesystems…",
+        )
+        dialog.set_deletable(False)
+        dialog.set_keep_above(True)
+        dialog.connect("delete-event", lambda *_args: True)
+        button.set_sensitive(False)
+        dialog.present()
+
+        def finished(process: Gio.Subprocess, result: Gio.AsyncResult) -> None:
+            dialog.destroy()
+            button.set_sensitive(True)
+            try:
+                process.wait_check_finish(result)
+            except GLib.Error as exc:
+                self._show_error(f"Filesystem sync failed: {exc}")
+
+        process.wait_check_async(None, finished)
+
+    def _launch_xkill(self, _button: Gtk.Button) -> None:
+        if not isinstance(Gdk.Display.get_default(), GdkX11.X11Display):
+            self._show_error("xkill requires an X11 session.")
+            return
+        try:
+            Gio.Subprocess.new(["xkill"], Gio.SubprocessFlags.NONE)
+        except GLib.Error as exc:
+            self._show_error(f"Could not start xkill: {exc}")
+
     def _choose_recording_audio_source(self) -> str | None:
         sources = recording_audio_sources()
         dialog = Gtk.Dialog(
-            title="Registra lo schermo", transient_for=self, flags=Gtk.DialogFlags.MODAL)
-        dialog.add_buttons("Annulla", Gtk.ResponseType.CANCEL, "Seleziona area…", Gtk.ResponseType.OK)
+            title="Record the screen", transient_for=self, flags=Gtk.DialogFlags.MODAL)
+        dialog.add_buttons("Cancel", Gtk.ResponseType.CANCEL, "Select area…", Gtk.ResponseType.OK)
         dialog.set_default_response(Gtk.ResponseType.OK)
         content = dialog.get_content_area()
         content.set_border_width(16)
         content.set_spacing(12)
-        content.add(Gtk.Label(label="Audio da registrare", xalign=0))
+        content.add(Gtk.Label(label="Audio to record", xalign=0))
         combo = Gtk.ComboBoxText()
         renderer = combo.get_cells()[0]
         renderer.set_property("ellipsize", Pango.EllipsizeMode.END)
         renderer.set_property("max-width-chars", 60)
-        combo.append("", "Senza audio")
+        combo.append("", "No audio")
         for name, label in sources:
             combo.append(name, label)
         available = {name for name, _label in sources}
         combo.set_active_id(self.recording_audio_source if self.recording_audio_source in available else "")
         content.add(combo)
         hint = Gtk.Label(
-            label="Scegli un microfono per la tua voce oppure l'audio del computer.\n"
-                  "Per aggiornare i dispositivi, chiudi e riapri questa finestra.",
+            label="Choose a microphone or record audio from your computer.\n"
+                  "Close and reopen this dialog to refresh the device list.",
             xalign=0)
         hint.set_line_wrap(True)
         content.add(hint)
@@ -1347,7 +1788,7 @@ class AiBarWindow(Gtk.Window):
             self._stop_screen_recording()
             return
         if os.environ.get("XDG_SESSION_TYPE") == "wayland":
-            self._show_error("La registrazione dello schermo richiede una sessione X11.")
+            self._show_error("Screen recording requires an X11 session.")
             return
         audio_source = self._choose_recording_audio_source()
         if audio_source is None:
@@ -1356,10 +1797,10 @@ class AiBarWindow(Gtk.Window):
         if geometry is None:
             return
         video_directory = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_VIDEOS)
-        directory = Path(video_directory or Path.home() / "Videos") / "Registrazioni"
+        directory = Path(video_directory or Path.home() / "Videos") / "Recordings"
         try:
             directory.mkdir(parents=True, exist_ok=True)
-            self.recording_path = directory / f"Schermo_{datetime.now():%Y-%m-%d_%H-%M-%S_%f}.mp4"
+            self.recording_path = directory / f"Screen_{datetime.now():%Y-%m-%d_%H-%M-%S_%f}.mp4"
             command = [
                 "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-n",
                 "-thread_queue_size", "512", "-f", "x11grab", "-framerate", "30",
@@ -1382,14 +1823,14 @@ class AiBarWindow(Gtk.Window):
             self.recording_process = Gio.Subprocess.new(
                 command, Gio.SubprocessFlags.STDOUT_SILENCE | Gio.SubprocessFlags.STDERR_PIPE)
         except (GLib.Error, OSError) as exc:
-            self._show_error(f"Impossibile avviare la registrazione: {exc}")
+            self._show_error(f"Could not start recording: {exc}")
             return
         self.recording_stopping = False
         self.recording_audio_source = audio_source
         self.recording_button.get_style_context().add_class("recording")
         self.recording_button.get_child().set_from_icon_name(
             "media-playback-stop-symbolic", Gtk.IconSize.MENU)
-        self.recording_button.set_tooltip_text("Ferma e salva la registrazione")
+        self.recording_button.set_tooltip_text("Stop and save recording")
         self.recording_process.communicate_utf8_async(None, None, self._screen_recording_finished)
 
     def _stop_screen_recording(self, wait: bool = False) -> None:
@@ -1400,7 +1841,7 @@ class AiBarWindow(Gtk.Window):
             self.recording_stopping = True
             process.send_signal(signal.SIGINT)
             self.recording_button.set_sensitive(False)
-            self.recording_button.set_tooltip_text("Salvataggio della registrazione…")
+            self.recording_button.set_tooltip_text("Saving recording…")
         if wait:
             process.wait(None)
             self.recording_process = None
@@ -1421,10 +1862,10 @@ class AiBarWindow(Gtk.Window):
         self.recording_button.get_style_context().remove_class("recording")
         self.recording_button.get_child().set_from_icon_name("media-record-symbolic", Gtk.IconSize.MENU)
         self.recording_button.set_tooltip_text(
-            f"Video salvato: {self.recording_path}\nClicca per registrare ancora"
-            if success else "Registra lo schermo")
+            f"Video saved: {self.recording_path}\nClick to record again"
+            if success else "Record the screen")
         if not success:
-            self._show_error(f"Registrazione non riuscita: {error or 'errore di FFmpeg'}")
+            self._show_error(f"Recording failed: {error or 'FFmpeg error'}")
 
     def _open_configuration_assistant(self) -> None:
         config_path = self.config_path or default_config_path()
@@ -1445,17 +1886,44 @@ class AiBarWindow(Gtk.Window):
             previous_terminal.destroy()
         self._switch_terminal(
             command,
-            "Configura",
+            "Configure",
         )
 
-    def _build_window_button(self, info: WindowInfo) -> Gtk.Widget:
+    def _connect_window_cycle(
+        self, button: Gtk.Button, windows: list[WindowInfo]
+    ) -> None:
+        xids = {window.xid for window in windows}
+
+        def activate_next(_button: Gtk.Button) -> None:
+            self._present_matching_window(
+                lambda window: window.get_xid() in xids, Gtk.get_current_event_time()
+            )
+
+        button.set_focus_on_click(False)
+        button.connect("clicked", activate_next)
+
+    def _build_window_button(
+        self, windows: list[WindowInfo], color_index: int = 0
+    ) -> Gtk.Widget:
+        info = next(
+            (window for window in reversed(windows) if window.active),
+            windows[-1],
+        )
         button = Gtk.Button()
         button.get_style_context().add_class("window-button")
+        add_accent_color(button, color_index)
         if info.active:
             button.get_style_context().add_class("active-window")
         button.set_tooltip_text(info.title)
         button.set_relief(Gtk.ReliefStyle.NONE)
-        button.connect("clicked", lambda _button: self._activate_window(info.xid))
+        self._connect_window_cycle(button, windows)
+        if info.app_id:
+            button.connect(
+                "button-press-event",
+                self._on_window_button_press,
+                info,
+                None,
+            )
 
         if info.icon is not None:
             icon = info.icon.scale_simple(
@@ -1471,10 +1939,15 @@ class AiBarWindow(Gtk.Window):
         return button
 
     def _build_pinned_launcher_button(
-        self, button_config: dict[str, Any], windows: list[WindowInfo]
+        self,
+        button_config: dict[str, Any],
+        windows: list[WindowInfo],
+        color_index: int = 0,
     ) -> Gtk.Widget:
         button = Gtk.Button()
         button.get_style_context().add_class("window-button")
+        button.get_style_context().add_class("pinned-window")
+        add_accent_color(button, color_index)
         if windows:
             button.get_style_context().add_class("open-window")
         if any(window.active for window in windows):
@@ -1483,13 +1956,7 @@ class AiBarWindow(Gtk.Window):
         button.set_relief(Gtk.ReliefStyle.NONE)
 
         if windows:
-            target = next(
-                (window for window in reversed(windows) if window.active),
-                windows[-1],
-            )
-            button.connect(
-                "clicked", lambda _button: self._activate_window(target.xid)
-            )
+            self._connect_window_cycle(button, windows)
         else:
             button.connect(
                 "clicked",
@@ -1498,6 +1965,12 @@ class AiBarWindow(Gtk.Window):
                     maximized=bool(button_config.get("maximized", False)),
                 ),
             )
+        button.connect(
+            "button-press-event",
+            self._on_window_button_press,
+            None,
+            button_config,
+        )
 
         icon_name = button_config.get("icon")
         if icon_name:
@@ -1526,6 +1999,7 @@ class AiBarWindow(Gtk.Window):
         self.window_children.clear()
 
         remaining = list(windows)
+        color_index = 0
         for group in self.config.get("launcher_groups", []):
             for button_config in group.get("buttons", []):
                 if button_config.get("target") is not None:
@@ -1541,25 +2015,122 @@ class AiBarWindow(Gtk.Window):
                 ]
                 child = self._add_flow_child(
                     self.window_flow,
-                    self._build_pinned_launcher_button(button_config, matches),
+                    self._build_pinned_launcher_button(
+                        button_config, matches, color_index
+                    ),
                 )
+                child.get_style_context().add_class("pinned-window")
+                if matches:
+                    child.get_style_context().add_class("open-window")
                 self.window_children.append(child)
+                color_index += 1
 
         window_groups: dict[str, list[WindowInfo]] = {}
         for window in remaining:
             key = window.app_id or f"window:{window.xid}"
             window_groups.setdefault(key, []).append(window)
         for group in window_groups.values():
-            representative = next(
-                (window for window in reversed(group) if window.active),
-                group[-1],
-            )
             child = self._add_flow_child(
-                self.window_flow, self._build_window_button(representative)
+                self.window_flow, self._build_window_button(group, color_index)
             )
+            if len(group) > 1:
+                child.get_style_context().add_class("grouped-window")
             self.window_children.append(child)
+            color_index += 1
 
         self.window_flow.show_all()
+
+    def _build_window_context_menu(
+        self,
+        info: WindowInfo | None = None,
+        button_config: dict[str, Any] | None = None,
+    ) -> Gtk.Menu:
+        menu = Gtk.Menu()
+        if button_config is not None:
+            launch_item = Gtk.MenuItem(label="Open a new instance")
+            launch_item.connect(
+                "activate",
+                lambda _item: self._launch(
+                    button_config["command"],
+                    maximized=bool(button_config.get("maximized", False)),
+                ),
+            )
+            menu.append(launch_item)
+            item = Gtk.MenuItem(label="Unpin from the bar")
+            item.connect("activate", lambda _item: self._unpin_launcher(button_config))
+        else:
+            item = Gtk.MenuItem(label="Pin to the bar")
+            item.connect("activate", lambda _item: self._pin_window(info))
+        menu.append(item)
+        return menu
+
+    def _on_window_button_press(
+        self,
+        _button: Gtk.Button,
+        event: Gdk.EventButton,
+        info: WindowInfo | None,
+        button_config: dict[str, Any] | None,
+    ) -> bool:
+        if event.button != 3:
+            return False
+        menu = self._build_window_context_menu(info, button_config)
+        menu.show_all()
+        menu.popup_at_pointer(event)
+        return True
+
+    def _save_current_config(self) -> bool:
+        path = self.config_path or default_config_path()
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(
+                json.dumps(self.config, indent=2, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+        except OSError as exc:
+            print(f"ai-bar: could not save the pinned launcher: {exc}", file=sys.stderr)
+            return False
+        return True
+
+    def _pin_window(self, info: WindowInfo | None) -> None:
+        if info is None:
+            return
+        command = pinned_window_command(info.app_id, info.pid)
+        icon_name = info.app_id
+        if command[0] == "gtk-launch" and command[1].endswith(".desktop"):
+            icon_name = command[1][:-8]
+        button_config = {
+            "label": info.app_name or info.title,
+            "icon": icon_name,
+            "command": command,
+            "app_id": info.app_id,
+        }
+        groups = self.config.setdefault("launcher_groups", [])
+        created_group = not groups
+        if created_group:
+            groups.append({"title": "", "columns": 4, "buttons": []})
+        buttons = groups[0].setdefault("buttons", [])
+        buttons.append(button_config)
+        if not self._save_current_config():
+            buttons.pop()
+            if created_group:
+                groups.pop()
+            return
+        self.window_list_signature = ()
+        self._update_window_list()
+
+    def _unpin_launcher(self, button_config: dict[str, Any]) -> None:
+        for group in self.config.get("launcher_groups", []):
+            buttons = group.get("buttons", [])
+            for index, candidate in enumerate(buttons):
+                if candidate is not button_config:
+                    continue
+                buttons.pop(index)
+                if not self._save_current_config():
+                    buttons.insert(index, button_config)
+                    return
+                self.window_list_signature = ()
+                self._update_window_list()
+                return
 
     def _build_launcher_group(self, group: dict[str, Any]) -> Gtk.Widget:
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
@@ -1579,18 +2150,26 @@ class AiBarWindow(Gtk.Window):
         flow.set_min_children_per_line(1)
         flow.set_max_children_per_line(max(1, len(buttons)))
 
-        for button_config in buttons:
-            button = self._build_launcher_button(button_config, show_label=bool(title))
+        for color_index, button_config in enumerate(buttons):
+            button = self._build_launcher_button(
+                button_config,
+                show_label=bool(title),
+                color_index=color_index,
+            )
             self._add_flow_child(flow, button)
 
         box.pack_start(flow, False, False, 0)
         return box
 
     def _build_launcher_button(
-        self, button_config: dict[str, Any], show_label: bool = True
+        self,
+        button_config: dict[str, Any],
+        show_label: bool = True,
+        color_index: int = 0,
     ) -> Gtk.Widget:
         button = Gtk.Button()
         button.get_style_context().add_class("launcher-button")
+        add_accent_color(button, color_index)
         if not show_label:
             button.get_style_context().add_class("icon-only-launcher")
         button.set_relief(Gtk.ReliefStyle.NONE)
@@ -1643,9 +2222,14 @@ class AiBarWindow(Gtk.Window):
         icon_name = button_config.get("icon")
         if icon_name:
             image = Gtk.Image.new_from_icon_name(str(icon_name), Gtk.IconSize.DIALOG)
+        elif target == "url":
+            image = Gtk.Image()
+        else:
+            image = None
+        if image is not None:
             image.set_pixel_size(24)
             inner.pack_start(image, False, False, 0)
-            if target == "url":
+            if target == "url" and not icon_name:
                 self._apply_favicon(image, str(button_config.get("url", "")))
 
         if show_label:
@@ -1663,35 +2247,34 @@ class AiBarWindow(Gtk.Window):
         row.get_style_context().add_class("session-row")
         row.set_homogeneous(True)
 
-        for button_config in self.config.get("session_buttons", []):
+        color_indices = (0, 4, 1, 7)
+        for index, button_config in enumerate(self.config.get("session_buttons", [])):
             if button_config.get("action") == "reload":
                 continue
-            row.pack_start(self._build_session_button(button_config), True, True, 0)
+            row.pack_start(
+                self._build_session_button(
+                    button_config,
+                    color_index=color_indices[index % len(color_indices)],
+                ),
+                True,
+                True,
+                0,
+            )
 
         return row
 
-    def _build_session_button(
-        self, button_config: dict[str, Any], icon_only: bool = False
-    ) -> Gtk.Widget:
+    def _build_session_button(self, button_config: dict[str, Any], color_index: int = 0) -> Gtk.Widget:
         button = Gtk.Button()
         button.get_style_context().add_class("session-button")
+        add_accent_color(button, color_index)
         button.set_relief(Gtk.ReliefStyle.NONE)
         button.set_tooltip_text(str(button_config.get("label", "")))
-        if button_config.get("action") == "reload":
-            button.connect("clicked", lambda _button: self._reload())
+        command = button_config["command"]
+        action = system_session_action(command)
+        if action is not None:
+            button.connect("clicked", lambda _button: self._launch_session_action(action))
         else:
-            command = button_config["command"]
-            action = system_session_action(command)
-            if action is not None:
-                button.connect(
-                    "clicked",
-                    lambda _button: self._launch_session_action(action),
-                )
-            else:
-                button.connect(
-                    "clicked",
-                    lambda _button: self._launch_session_command(command),
-                )
+            button.connect("clicked", lambda _button: self._launch_session_command(command))
 
         inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
         inner.set_halign(Gtk.Align.CENTER)
@@ -1705,8 +2288,7 @@ class AiBarWindow(Gtk.Window):
         label = Gtk.Label(label=str(button_config.get("label", "")))
         label.set_ellipsize(Pango.EllipsizeMode.END)
         label.set_max_width_chars(9)
-        if not icon_only:
-            inner.pack_start(label, False, False, 0)
+        inner.pack_start(label, False, False, 0)
 
         button.add(inner)
         return button
@@ -1785,12 +2367,17 @@ class AiBarWindow(Gtk.Window):
         self.panel_geometry_applied = True
         self._apply_strut()
         self._start_window_list()
-        self.super_toggle = X11SuperToggle(self._toggle_panel_visibility)
+        self.super_toggle = X11SuperToggle(
+            self._toggle_panel_visibility,
+            lambda: self._launch_session_action("poweroff"),
+            self._focus_clicked_embedded_window,
+        )
         self.super_toggle.start()
         if isinstance(gdk_window, GdkX11.X11Window) and self.wnck_screen is not None:
             self.window_cycle = X11WindowCycle(self._cycle_window)
             self.window_cycle.start()
         GLib.idle_add(self._focus_terminal)
+        GLib.idle_add(self._restore_native_windows_after_reload)
         if self.xapp_tray_host is not None:
             self.xapp_tray_host.start()
         if self.tray_host is not None:
@@ -1809,7 +2396,7 @@ class AiBarWindow(Gtk.Window):
         try:
             Path(os.environ["AI_BAR_READY_FILE"]).touch()
         except OSError as exc:
-            print(f"ai-bar: impossibile segnalare la tray pronta: {exc}", file=sys.stderr)
+            print(f"ai-bar: could not signal that the tray is ready: {exc}", file=sys.stderr)
         return False
 
     def _on_configure(self, _window: Gtk.Window, event: Gdk.EventConfigure) -> bool:
@@ -1844,7 +2431,73 @@ class AiBarWindow(Gtk.Window):
         if ctrl and event.keyval == Gdk.KEY_q:
             self.destroy()
             return True
+        if event.state & (
+            Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.MOD1_MASK
+            | Gdk.ModifierType.SUPER_MASK | Gdk.ModifierType.SHIFT_MASK
+        ):
+            return False
+        focus = self.get_focus()
+        if isinstance(focus, Gtk.FlowBoxChild):
+            focus = focus.get_child()
+        if not isinstance(focus, Gtk.Button):
+            return False
+        if event.keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
+            focus.clicked()
+            return True
+        directions = {
+            Gdk.KEY_Left: (-1, 0), Gdk.KEY_Right: (1, 0),
+            Gdk.KEY_Up: (0, -1), Gdk.KEY_Down: (0, 1),
+        }
+        if event.keyval in directions:
+            self._move_button_focus(focus, *directions[event.keyval])
+            return True
         return False
+
+    def _panel_buttons(self) -> list[Gtk.Button]:
+        buttons = []
+
+        def collect(widget: Gtk.Widget) -> None:
+            if not widget.get_visible() or not widget.is_sensitive():
+                return
+            if isinstance(widget, Gtk.Button):
+                if widget.get_can_focus():
+                    buttons.append(widget)
+            elif isinstance(widget, Gtk.Container) and not isinstance(widget, Gtk.Notebook):
+                for child in widget.get_children():
+                    collect(child)
+
+        collect(self)
+        return buttons
+
+    def _focus_panel_controls(self) -> bool:
+        self.set_focus_visible(True)
+        buttons = self._panel_buttons()
+        dock_buttons = [button for button in buttons
+                        if self.window_flow is not None and button.is_ancestor(self.window_flow)]
+        if dock_buttons or buttons:
+            (dock_buttons or buttons)[0].grab_focus()
+        return False
+
+    def _move_button_focus(self, focus: Gtk.Button, dx: int, dy: int) -> None:
+        def bounds(button: Gtk.Button) -> tuple[float, float, int, int]:
+            x, y = button.translate_coordinates(self, 0, 0)
+            allocation = button.get_allocation()
+            return x + allocation.width / 2, y + allocation.height / 2, allocation.width, allocation.height
+
+        x, y, width, height = bounds(focus)
+        candidates = []
+        for button in self._panel_buttons():
+            if button is focus:
+                continue
+            bx, by, bw, bh = bounds(button)
+            forward = (bx - x) * dx + (by - y) * dy
+            if forward <= 0:
+                continue
+            sideways = abs(by - y) if dx else abs(bx - x)
+            overlap = sideways < ((height + bh) if dx else (width + bw)) / 2
+            candidates.append(((not overlap, forward ** 2 + sideways ** 2), button))
+        if candidates:
+            min(candidates, key=lambda item: item[0])[1].grab_focus()
 
     def _on_terminal_button_press(self, terminal: Vte.Terminal, event: Gdk.EventButton) -> bool:
         self.present_with_time(event.time)
@@ -1905,22 +2558,20 @@ class AiBarWindow(Gtk.Window):
         return policies.get(wanted, WebKit2.HardwareAccelerationPolicy.NEVER)
 
     def _on_content_click(self, widget: Gtk.Widget, _event: Gdk.EventButton) -> bool:
-        # Il pannello e' una finestra di tipo DOCK, e i window manager non danno
-        # il focus da tastiera a un dock quando ci si clicca dentro: il mouse
-        # arriva (i pulsanti reagiscono) ma i campi di testo restano muti.
-        # Chiederlo esplicitamente al primo clic ricrea il comportamento di una
-        # finestra normale. Si ritorna False perche' il clic deve comunque
-        # arrivare al contenuto.
-        if not self.is_active():
-            self.present()
-            widget.grab_focus()
+        # DOCK activation state can stay true while another app owns the keyboard.
+        # Restore native focus on every click, then let the content handle it.
+        gdk_window = self.get_window()
+        gdk_window.focus(_event.time)
+        if hasattr(gdk_window, "get_xid"):
+            focus_x11_window(gdk_window.get_xid())
+        widget.grab_focus()
         return False
 
     def _build_terminal_menu(self, terminal: Vte.Terminal) -> Gtk.Menu:
         menu = Gtk.Menu()
-        copy_item = Gtk.MenuItem(label="Copia")
+        copy_item = Gtk.MenuItem(label="Copy")
         copy_item.connect("activate", lambda _item: terminal.copy_clipboard_format(Vte.Format.TEXT))
-        paste_item = Gtk.MenuItem(label="Incolla")
+        paste_item = Gtk.MenuItem(label="Paste")
         paste_item.connect("activate", lambda _item: terminal.paste_clipboard())
         menu.append(copy_item)
         menu.append(paste_item)
@@ -2012,12 +2663,12 @@ class AiBarWindow(Gtk.Window):
                 continue
             label.set_text(f"{battery.percent}%")
             status_label = {
-                "Charging": "in carica",
-                "Discharging": "in scarica",
-                "Full": "carica",
-                "Not charging": "collegata",
+                "Charging": "charging",
+                "Discharging": "discharging",
+                "Full": "fully charged",
+                "Not charging": "plugged in",
             }.get(battery.status, battery.status.lower())
-            button.set_tooltip_text(f"Batteria: {battery.percent}% · {status_label}")
+            button.set_tooltip_text(f"Battery: {battery.percent}% · {status_label}")
             icon.set_from_icon_name(battery_icon_name(battery), Gtk.IconSize.BUTTON)
             button.show()
 
@@ -2079,7 +2730,7 @@ class AiBarWindow(Gtk.Window):
             return
 
         if Wnck is None:
-            print("ai-bar: libwnck non disponibile, elenco finestre disattivato.", file=sys.stderr)
+            print("ai-bar: Window list is disabled because libwnck is unavailable.", file=sys.stderr)
             return
 
         try:
@@ -2088,7 +2739,7 @@ class AiBarWindow(Gtk.Window):
             if self.wnck_screen is None:
                 return
         except Exception as exc:
-            print(f"ai-bar: elenco finestre disattivato: {exc}", file=sys.stderr)
+            print(f"ai-bar: window list is disabled: {exc}", file=sys.stderr)
             return
 
         self._update_window_list()
@@ -2114,8 +2765,9 @@ class AiBarWindow(Gtk.Window):
                 title = clean_window_title(window.get_name() or "")
                 class_group = window.get_class_group()
                 class_id = class_group.get_id() if class_group is not None else None
+                class_name = window.get_class_group_name()
                 if not class_id:
-                    class_id = window.get_class_group_name()
+                    class_id = class_name
                 windows.append(
                     WindowInfo(
                         xid=xid,
@@ -2123,10 +2775,12 @@ class AiBarWindow(Gtk.Window):
                         active=window == active_window,
                         icon=window.get_mini_icon(),
                         app_id=application_id(class_id or ""),
+                        pid=int(window.get_pid()),
+                        app_name=clean_window_title(class_name or title),
                     )
                 )
         except Exception as exc:
-            print(f"ai-bar: elenco finestre non aggiornato: {exc}", file=sys.stderr)
+            print(f"ai-bar: could not update the window list: {exc}", file=sys.stderr)
             return True
 
         signature = tuple(
@@ -2177,16 +2831,42 @@ class AiBarWindow(Gtk.Window):
                 if isinstance(page, Gtk.Socket):
                     GLib.idle_add(self._focus_embedded_window, page)
 
-    def _activate_window(self, xid: int) -> None:
+    def _activate_tray_window(self, pid: int, timestamp: int) -> bool:
+        return self._present_matching_window(
+            lambda window: window.get_pid() == pid
+            and window.get_window_type() == Wnck.WindowType.NORMAL,
+            timestamp,
+        )
+
+    def _present_matching_window(
+        self, matches: Callable[[Any], bool], timestamp: int
+    ) -> bool:
         if self.wnck_screen is None:
-            return
-        window = find_window_by_xid(self.wnck_screen.get_windows_stacked(), xid)
-        if window is None:
-            return
+            return False
+
         try:
-            window.activate(Gtk.get_current_event_time())
+            self.wnck_screen.force_update()
+            windows = [
+                window for window in self.wnck_screen.get_windows_stacked()
+                if window.get_xid() != self.own_xid and matches(window)
+            ]
+            if not windows:
+                return False
+            active = self.wnck_screen.get_active_window()
+            if active is not None and active.get_xid() == self.own_xid:
+                active = self.wnck_screen.get_previously_active_window()
+            if active in windows:
+                # Raising a window changes its stacking position, so cycle by XID.
+                windows.sort(key=lambda window: window.get_xid())
+                target = windows[(windows.index(active) + 1) % len(windows)]
+            else:
+                target = windows[-1]
+            target.maximize()
+            target.activate(timestamp)
         except Exception as exc:
-            print(f"ai-bar: finestra non attivata {xid}: {exc}", file=sys.stderr)
+            print(f"ai-bar: could not activate the window: {exc}", file=sys.stderr)
+            return False
+        return True
 
     def _focused_monitor(self, window: Any | None) -> Any | None:
         if window is None:
@@ -2264,7 +2944,7 @@ class AiBarWindow(Gtk.Window):
                     *rectangle,
                 )
         except Exception as exc:
-            print(f"ai-bar: finestre non affiancate: {exc}", file=sys.stderr)
+            print(f"ai-bar: could not tile the windows: {exc}", file=sys.stderr)
 
     def _launch(self, command: str | list[str], maximized: bool = False) -> None:
         existing_xids: set[int] | None = None
@@ -2282,7 +2962,7 @@ class AiBarWindow(Gtk.Window):
                 if active_window is not None:
                     previous_active_xid = int(active_window.get_xid())
             except Exception as exc:
-                print(f"ai-bar: stato finestre non disponibile: {exc}", file=sys.stderr)
+                print(f"ai-bar: window state unavailable: {exc}", file=sys.stderr)
 
         try:
             if isinstance(command, str):
@@ -2290,7 +2970,7 @@ class AiBarWindow(Gtk.Window):
             else:
                 subprocess.Popen(command, start_new_session=True)
         except Exception as exc:
-            self._show_error(f"Comando non avviato: {command}\n{exc}")
+            self._show_error(f"Could not start command: {command}\n{exc}")
             return
 
         if existing_xids is not None:
@@ -2311,7 +2991,7 @@ class AiBarWindow(Gtk.Window):
                     ):
                         return False
                 except Exception as exc:
-                    print(f"ai-bar: finestra non sistemata: {exc}", file=sys.stderr)
+                    print(f"ai-bar: could not place the window: {exc}", file=sys.stderr)
                     return False
 
                 attempts_remaining -= 1
@@ -2336,12 +3016,12 @@ class AiBarWindow(Gtk.Window):
                 start_new_session=True,
             )
         except Exception as exc:
-            GLib.idle_add(self._show_error, f"Comando non avviato: {command}\n{exc}")
+            GLib.idle_add(self._show_error, f"Could not start command: {command}\n{exc}")
             return
 
         if completed.returncode != 0:
             message = (
-                f"Comando non riuscito ({completed.returncode}): "
+                f"Command failed ({completed.returncode}): "
                 f"{command_to_shell_line(command)}"
             )
             detail = (completed.stderr or completed.stdout or "").strip()
@@ -2388,19 +3068,19 @@ class AiBarWindow(Gtk.Window):
         except Exception as exc:
             GLib.idle_add(
                 self._show_error,
-                f"Comando non avviato: systemctl {action}\n{exc}",
+                f"Could not start command: systemctl {action}\n{exc}",
             )
             return
 
         if status != 0:
-            message = f"Comando non riuscito ({status}): systemctl {action}"
+            message = f"Command failed ({status}): systemctl {action}"
             if detail.strip():
                 message += f"\n{detail.strip()}"
             GLib.idle_add(self._show_error, message)
 
     def _switch_terminal(self, command: str | list[str], label: str | None = None) -> None:
         if self.terminal_notebook is None:
-            self._show_error("Terminale non disponibile.")
+            self._show_error("Terminal unavailable.")
             return
 
         key = terminal_session_key(command)
@@ -2409,6 +3089,7 @@ class AiBarWindow(Gtk.Window):
         # l'ultima scheda invece di dirlo.
         detached = self.detached.get(key)
         if detached is not None:
+            detached.maximize()
             detached.present()
             return
 
@@ -2430,12 +3111,13 @@ class AiBarWindow(Gtk.Window):
 
     def _switch_embedded_window(self, command: str | list[str], label: str | None = None) -> None:
         if self.terminal_notebook is None:
-            self._show_error("Terminale non disponibile.")
+            self._show_error("Terminal unavailable.")
             return
 
         key = "window:" + command_to_shell_line(command)
         detached = self.detached.get(key)
         if detached is not None:
+            detached.maximize()
             detached.present()
             widget = self.embedded.get(key)
             if widget is not None and key in self.embedded_window_xids:
@@ -2443,7 +3125,7 @@ class AiBarWindow(Gtk.Window):
             return
 
         if Wnck is None or self.wnck_screen is None:
-            print("ai-bar: libwnck non disponibile, finestra aperta esternamente.", file=sys.stderr)
+            print("ai-bar: Opening the window externally because libwnck is unavailable.", file=sys.stderr)
             self._launch(command)
             return
 
@@ -2451,24 +3133,40 @@ class AiBarWindow(Gtk.Window):
         if widget is None:
             try:
                 self.wnck_screen.force_update()
+                windows = self.wnck_screen.get_windows_stacked()
                 existing_xids = {
                     int(window.get_xid())
-                    for window in self.wnck_screen.get_windows_stacked()
+                    for window in windows
                 }
             except Exception as exc:
-                print(f"ai-bar: stato finestre non disponibile: {exc}", file=sys.stderr)
+                print(f"ai-bar: window state unavailable: {exc}", file=sys.stderr)
                 self._launch(command)
                 return
             try:
-                if isinstance(command, str):
-                    subprocess.Popen(command, shell=True, start_new_session=True)
-                else:
-                    subprocess.Popen(command, start_new_session=True)
-            except Exception as exc:
-                self._show_error(f"Comando non avviato: {command}\n{exc}")
-                return
+                args = shlex.split(command) if isinstance(command, str) else command
+            except ValueError:
+                args = []
+            matches = []
+            if len(args) == 1:
+                app_name = os.path.basename(args[0]).casefold()
+                for window in windows:
+                    name = window.get_class_group_name()
+                    if (isinstance(name, str) and name.casefold() == app_name
+                            and not window.is_skip_tasklist()
+                            and int(window.get_xid()) not in self.embedded_window_xids.values()):
+                        matches.append(int(window.get_xid()))
+            existing_xid = matches[0] if len(matches) == 1 else None
+            if existing_xid is None:
+                try:
+                    if isinstance(command, str):
+                        subprocess.Popen(command, shell=True, start_new_session=True)
+                    else:
+                        subprocess.Popen(command, start_new_session=True)
+                except Exception as exc:
+                    self._show_error(f"Could not start command: {command}\n{exc}")
+                    return
             socket = self._build_embedded_socket(key)
-            socket.connect("realize", self._embed_launched_window, existing_xids)
+            socket.connect("realize", self._embed_launched_window, existing_xids, existing_xid)
             widget = socket
             self.embedded[key] = socket
             page = self.terminal_notebook.append_page(
@@ -2485,7 +3183,7 @@ class AiBarWindow(Gtk.Window):
             GLib.idle_add(self._focus_embedded_window, widget)
 
     def _build_embedded_socket(self, key: str) -> Gtk.Socket:
-        socket = Gtk.Socket()
+        socket = EmbeddedSocket()
         socket.set_hexpand(True)
         socket.set_vexpand(True)
         socket.connect("destroy", self._on_embedded_window_destroyed, key)
@@ -2499,6 +3197,8 @@ class AiBarWindow(Gtk.Window):
             self.embedded_window_xids.pop(key, None)
 
     def _focus_embedded_window(self, socket: Gtk.Socket) -> bool:
+        if not socket.get_mapped():
+            return False
         key = self._page_key(socket)
         if key is not None:
             xid = self.embedded_window_xids.get(key)
@@ -2506,8 +3206,16 @@ class AiBarWindow(Gtk.Window):
                 focus_x11_window(xid)
         return False
 
+    def _focus_clicked_embedded_window(self) -> bool:
+        for key, xid in self.embedded_window_xids.items():
+            socket = self.embedded.get(key)
+            if socket is not None and socket.get_mapped() and x11_pointer_inside_window(xid):
+                focus_x11_window(xid)
+                break
+        return False
+
     def _embed_launched_window(
-        self, socket: Gtk.Socket, existing_xids: set[int]
+        self, socket: Gtk.Socket, existing_xids: set[int], existing_xid: int | None = None
     ) -> None:
         if self.wnck_screen is None:
             return
@@ -2515,32 +3223,41 @@ class AiBarWindow(Gtk.Window):
         if key is None:
             return
         attempts_remaining = EMBED_POLL_ATTEMPTS
+        pending_xid = existing_xid
 
         def embed_when_ready() -> bool:
-            nonlocal attempts_remaining
+            nonlocal attempts_remaining, pending_xid
+            if self.embedded.get(key) is not socket:
+                return False
             try:
                 self.wnck_screen.force_update()
-                for window in self.wnck_screen.get_windows_stacked():
-                    xid = int(window.get_xid())
-                    if (
-                        xid != self.own_xid
-                        and xid not in existing_xids
-                        and xid not in self.embedded_window_xids.values()
-                        and not window.is_skip_tasklist()
-                    ):
-                        self.embedded_window_xids[key] = xid
-                        try:
-                            socket.add_id(xid)
-                        except Exception:
-                            self.embedded_window_xids.pop(key, None)
-                            raise
-                        detach_button = getattr(self, "detach_button", None)
-                        if detach_button is not None:
-                            detach_button.set_sensitive(True)
-                        GLib.idle_add(self._focus_embedded_window, socket)
-                        return False
+                if pending_xid in self.embedded_window_xids.values():
+                    pending_xid = None
+                if pending_xid is None:
+                    for window in self.wnck_screen.get_windows_stacked():
+                        xid = int(window.get_xid())
+                        if (
+                            xid != self.own_xid
+                            and xid not in existing_xids
+                            and xid not in self.embedded_window_xids.values()
+                            and not window.is_skip_tasklist()
+                        ):
+                            pending_xid = xid
+                            break
+                if pending_xid is not None and release_x11_window(pending_xid):
+                    self.embedded_window_xids[key] = pending_xid
+                    try:
+                        socket.add_id(pending_xid)
+                    except Exception:
+                        self.embedded_window_xids.pop(key, None)
+                        raise
+                    detach_button = getattr(self, "detach_button", None)
+                    if detach_button is not None:
+                        detach_button.set_sensitive(True)
+                    GLib.idle_add(self._focus_embedded_window, socket)
+                    return False
             except Exception as exc:
-                print(f"ai-bar: finestra non incorporata: {exc}", file=sys.stderr)
+                print(f"ai-bar: could not embed the window: {exc}", file=sys.stderr)
                 return False
 
             attempts_remaining -= 1
@@ -2550,7 +3267,7 @@ class AiBarWindow(Gtk.Window):
 
     def _switch_webview(self, url: str, label: str | None = None) -> None:
         if self.terminal_notebook is None:
-            self._show_error("Terminale non disponibile.")
+            self._show_error("Terminal unavailable.")
             return
         if WebKit2 is None:
             self._launch(["xdg-open", url])
@@ -2562,6 +3279,7 @@ class AiBarWindow(Gtk.Window):
         # l'ultima scheda invece di dirlo.
         detached = self.detached.get(key)
         if detached is not None:
+            detached.maximize()
             detached.present()
             return
 
@@ -2614,8 +3332,9 @@ class AiBarWindow(Gtk.Window):
         bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
         bar.get_style_context().add_class("detach-bar")
         reload_button = Gtk.Button()
+        reload_button.get_style_context().add_class("page-action-button")
         reload_button.set_relief(Gtk.ReliefStyle.NONE)
-        reload_button.set_tooltip_text("Ricarica il tool corrente")
+        reload_button.set_tooltip_text("Reload the current tool")
         reload_icon = Gtk.Image.new_from_icon_name(
             "view-refresh-symbolic", Gtk.IconSize.MENU)
         reload_icon.set_pixel_size(PAGE_ACTION_ICON_SIZE)
@@ -2625,8 +3344,9 @@ class AiBarWindow(Gtk.Window):
 
         detach_button = Gtk.Button()
         detach_button.get_style_context().add_class("detach-button")
+        detach_button.get_style_context().add_class("page-action-button")
         detach_button.set_relief(Gtk.ReliefStyle.NONE)
-        detach_button.set_tooltip_text("Porta il tool sul desktop")
+        detach_button.set_tooltip_text("Move the tool to the desktop")
         detach_icon = Gtk.Image.new_from_gicon(
             Gio.FileIcon.new(Gio.File.new_for_path(
                 str(Path(__file__).parent / "icons" / "tool-to-desktop-symbolic.svg"))),
@@ -2644,6 +3364,7 @@ class AiBarWindow(Gtk.Window):
 
     def _build_quick_launcher_bar(self) -> Gtk.Widget:
         bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+        bar.set_direction(Gtk.TextDirection.LTR)
         bar.set_halign(Gtk.Align.END)
         for button_config in self.config.get("quick_launchers", []):
             bar.pack_start(
@@ -2652,6 +3373,28 @@ class AiBarWindow(Gtk.Window):
                 False,
                 0,
             )
+
+        tools = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        tools.set_direction(Gtk.TextDirection.LTR)
+        tools.pack_start(self._build_screen_recording_button(), False, False, 0)
+        sync_icon = Gtk.Image.new_from_icon_name("drive-harddisk-symbolic", Gtk.IconSize.MENU)
+        kill_icon = Gtk.Image.new_from_gicon(
+            Gio.FileIcon.new(Gio.File.new_for_path(
+                str(Path(__file__).parent / "icons" / "window-broken-symbolic.svg"))),
+            Gtk.IconSize.MENU)
+        for image, tooltip, action in (
+            (sync_icon, "Write pending changes to disk", self._sync_filesystems),
+            (kill_icon, "Select a window to close with xkill", self._launch_xkill),
+        ):
+            button = Gtk.Button()
+            button.set_image(image)
+            button.get_style_context().add_class("tray-icon-cell")
+            button.set_relief(Gtk.ReliefStyle.NONE)
+            button.set_tooltip_text(tooltip)
+            button.get_accessible().set_name(tooltip)
+            button.connect("clicked", action)
+            tools.pack_start(button, False, False, 0)
+        bar.pack_start(tools, False, False, 0)
         return bar
 
     def _build_quick_launcher_button(self, button_config: dict[str, Any]) -> Gtk.Widget:
@@ -2709,7 +3452,8 @@ class AiBarWindow(Gtk.Window):
         header = Gtk.HeaderBar(title=title)
         header.set_show_close_button(False)
         reload_button = Gtk.Button()
-        reload_button.set_tooltip_text("Ricarica il tool corrente")
+        reload_button.get_style_context().add_class("page-action-button")
+        reload_button.set_tooltip_text("Reload the current tool")
         reload_icon = Gtk.Image.new_from_icon_name(
             "view-refresh-symbolic", Gtk.IconSize.MENU)
         reload_icon.set_pixel_size(PAGE_ACTION_ICON_SIZE)
@@ -2717,7 +3461,8 @@ class AiBarWindow(Gtk.Window):
         reload_button.connect(
             "clicked", lambda _button: self._reload_page(window.get_child()))
         reattach_button = Gtk.Button()
-        reattach_button.set_tooltip_text("Riporta il tool in AI-bar")
+        reattach_button.get_style_context().add_class("page-action-button")
+        reattach_button.set_tooltip_text("Return the tool to AI-bar")
         reattach_icon = Gtk.Image.new_from_gicon(
             Gio.FileIcon.new(Gio.File.new_for_path(
                 str(Path(__file__).parent / "icons" / "tool-to-bar-symbolic.svg"))),
@@ -2731,24 +3476,11 @@ class AiBarWindow(Gtk.Window):
         window.set_titlebar(header)
 
         if isinstance(page, Gtk.Socket):
-            xid = self.embedded_window_xids.get(key)
-            if xid is None:
-                window.destroy()
-                return
-            detached_page = self._build_embedded_socket(key)
-            window.add(detached_page)
+            # Keep the realized socket and its foreign GdkWindow together.
+            # Transferring the same XID between sockets corrupts GTK ownership.
             window.show_all()
-            self.embedded[key] = detached_page
-            try:
-                detached_page.add_id(xid)
-            except Exception as exc:
-                self.embedded[key] = page
-                window.destroy()
-                self._show_error(f"Finestra non staccata: {exc}")
-                return
-            notebook.remove(page)
-            page.destroy()
-            GLib.idle_add(self._focus_embedded_window, detached_page)
+            page.reparent(window)
+            GLib.idle_add(self._focus_embedded_window, page)
         else:
             notebook.remove(page)
             window.add(page)
@@ -2795,30 +3527,13 @@ class AiBarWindow(Gtk.Window):
             return
 
         if isinstance(page, Gtk.Socket):
-            xid = self.embedded_window_xids.get(key)
-            if xid is None:
-                return
-            panel_page = self._build_embedded_socket(key)
-            index = notebook.append_page(
-                panel_page,
-                Gtk.Label(label=title or "Scheda"),
-            )
-            panel_page.show_all()
-            self.embedded[key] = panel_page
-            try:
-                panel_page.add_id(xid)
-            except Exception as exc:
-                self.embedded[key] = page
-                notebook.remove(panel_page)
-                panel_page.destroy()
-                self._show_error(f"Finestra non riattaccata: {exc}")
-                return
-            window.remove(page)
-            page.destroy()
-            GLib.idle_add(self._focus_embedded_window, panel_page)
+            page.reparent(notebook)
+            index = notebook.page_num(page)
+            notebook.set_tab_label_text(page, title or "Tab")
+            GLib.idle_add(self._focus_embedded_window, page)
         else:
             window.remove(page)
-            index = notebook.append_page(page, Gtk.Label(label=title or "Scheda"))
+            index = notebook.append_page(page, Gtk.Label(label=title or "Tab"))
             page.show_all()
 
         self.detached.pop(key, None)
@@ -2850,13 +3565,13 @@ class AiBarWindow(Gtk.Window):
                 notebook = self.terminal_notebook
                 if notebook is None:
                     return
-                title = notebook.get_tab_label_text(page) or "Scheda"
+                title = notebook.get_tab_label_text(page) or "Tab"
                 command = key.removeprefix("window:")
-                self.embedded.pop(key, None)
                 page.destroy()
                 self._switch_embedded_window(command, title)
                 return
             page.reload()
+            GLib.idle_add(self._focus_reloaded_page, page)
             return
 
         notebook = self.terminal_notebook
@@ -2875,15 +3590,26 @@ class AiBarWindow(Gtk.Window):
             detached_window.present()
         elif notebook is not None:
             index = notebook.page_num(page)
-            title = notebook.get_tab_label_text(page) or "Scheda"
+            title = notebook.get_tab_label_text(page) or "Tab"
             notebook.remove(page)
             notebook.insert_page(replacement, Gtk.Label(label=title), index)
             notebook.set_current_page(index)
 
         page.destroy()
         self.terminal = replacement
-        replacement.grab_focus()
+        GLib.idle_add(self._focus_reloaded_page, replacement)
         self._refresh_launcher_states(replacement)
+
+    def _focus_reloaded_page(self, page: Gtk.Widget) -> bool:
+        if page.get_mapped():
+            toplevel = page.get_toplevel()
+            toplevel.present()
+            gdk_window = toplevel.get_window()
+            gdk_window.focus(Gdk.CURRENT_TIME)
+            if hasattr(gdk_window, "get_xid"):
+                focus_x11_window(gdk_window.get_xid())
+            page.grab_focus()
+        return False
 
     def _refresh_launcher_states(self, page: Gtk.Widget | None = None) -> None:
         notebook = self.terminal_notebook
@@ -2920,7 +3646,7 @@ class AiBarWindow(Gtk.Window):
             cached.parent.mkdir(parents=True, exist_ok=True)
             scaled.savev(str(cached), "png", [], [])
         except Exception as exc:
-            print(f"ai-bar: favicon non salvata: {exc}", file=sys.stderr)
+            print(f"ai-bar: could not save the favicon: {exc}", file=sys.stderr)
 
     def _apply_favicon(self, image: Gtk.Image, url: str,
                        page_uri: str | None = None,
@@ -2986,7 +3712,7 @@ class AiBarWindow(Gtk.Window):
                 loader.close()
                 pixbuf = loader.get_pixbuf()
             except Exception as exc:
-                print(f"ai-bar: favicon non scaricata: {exc}", file=sys.stderr)
+                print(f"ai-bar: could not download the favicon: {exc}", file=sys.stderr)
                 return
             if pixbuf is not None:
                 GLib.idle_add(self._show_favicon, image, pixbuf, url)
@@ -3033,7 +3759,7 @@ class AiBarWindow(Gtk.Window):
                 if username and password is not None:
                     return username, password.get_text()
         except Exception as exc:
-            print(f"ai-bar: credenziali non leggibili dal portachiavi: {exc}",
+            print(f"ai-bar: could not read credentials from the keyring: {exc}",
                   file=sys.stderr)
         return None
 
@@ -3052,7 +3778,7 @@ class AiBarWindow(Gtk.Window):
         try:
             view.evaluate_javascript(script, -1, None, None, None, None, None)
         except Exception as exc:
-            print(f"ai-bar: login non compilato: {exc}", file=sys.stderr)
+            print(f"ai-bar: could not fill in the sign-in form: {exc}", file=sys.stderr)
 
     def _store_credentials(self, url: str, username: str, password: str) -> None:
         schema = self._secret_schema()
@@ -3068,7 +3794,7 @@ class AiBarWindow(Gtk.Window):
                 None,
             )
         except Exception as exc:
-            print(f"ai-bar: credenziali non salvate: {exc}", file=sys.stderr)
+            print(f"ai-bar: could not save credentials: {exc}", file=sys.stderr)
 
     def _on_login_submitted(self, url: str, payload: str) -> None:
         try:
@@ -3089,23 +3815,31 @@ class AiBarWindow(Gtk.Window):
             transient_for=self,
             flags=Gtk.DialogFlags.MODAL,
             message_type=Gtk.MessageType.QUESTION,
-            buttons=Gtk.ButtonsType.YES_NO,
-            text=f"Salvare le credenziali di {host} nel portachiavi?",
+            text=f"Save sign-in credentials for {host} in the keyring?",
         )
+        dialog.add_buttons("_No", Gtk.ResponseType.NO, "_Yes", Gtk.ResponseType.YES)
         dialog.format_secondary_text(
-            f"Utente: {username}\nLa password finisce nel portachiavi di "
-            "sistema, non nel file di configurazione."
+            f"Username: {username}\nThe password will be stored in the system keyring."
         )
         answer = dialog.run()
         dialog.destroy()
         if answer == Gtk.ResponseType.YES:
             self._store_credentials(url, username, password)
 
+    def _restore_native_windows_after_reload(self) -> bool:
+        xids = json.loads(os.environ.pop("AI_BAR_RESTORE_XIDS", "[]"))
+        for xid in xids:
+            restore_x11_window(xid)
+        return False
+
     def _reload(self) -> None:
         self._stop_screen_recording(wait=True)
         if self.ssh_tray is not None:
             self.ssh_tray.force_exit()
             self.ssh_tray.wait(None)
+        # The old Gtk.Socket connection still owns the X11 save-set. Restore
+        # only after exec closes that connection, or its cleanup undoes the map.
+        os.environ["AI_BAR_RESTORE_XIDS"] = json.dumps(list(self.embedded_window_xids.values()))
         if self.xapp_tray_host is not None:
             self.xapp_tray_host.stop()
         if self.tray_host is not None:
@@ -3118,9 +3852,9 @@ class AiBarWindow(Gtk.Window):
             transient_for=self,
             flags=Gtk.DialogFlags.MODAL,
             message_type=Gtk.MessageType.ERROR,
-            buttons=Gtk.ButtonsType.CLOSE,
             text=message,
         )
+        dialog.add_button("_Close", Gtk.ResponseType.CLOSE)
         dialog.run()
         dialog.destroy()
 
@@ -3179,7 +3913,7 @@ class AiBarWindow(Gtk.Window):
             self.panel_animation_id = None
             if not self.panel_hidden:
                 self._apply_strut()
-                GLib.idle_add(self._focus_terminal)
+                GLib.idle_add(self._focus_panel_controls)
             return False
 
         step = panel_animation_step(distance)
@@ -3249,7 +3983,7 @@ class AiBarWindow(Gtk.Window):
 
         if not self.monitor_warning_shown:
             self.monitor_warning_shown = True
-            print(f"ai-bar: monitor {wanted!r} non trovato, uso il primario.",
+            print(f"ai-bar: monitor {wanted!r} was not found. Using the primary monitor.",
                   file=sys.stderr)
         return self._primary_monitor()
 
@@ -3269,8 +4003,8 @@ class AiBarWindow(Gtk.Window):
             if monitor is None:
                 if not self.launch_monitor_warning_shown:
                     self.launch_monitor_warning_shown = True
-                    print(f"ai-bar: monitor di lancio {wanted!r} non trovato, "
-                          "le finestre restano dove le mette il window manager.",
+                    print(f"ai-bar: launch monitor {wanted!r} was not found. "
+                          "The window manager will place new windows.",
                           file=sys.stderr)
                 return None
         if monitor is None:
@@ -3352,7 +4086,7 @@ class AiBarWindow(Gtk.Window):
             xdisplay.flush()
         except Exception as exc:
             if not quiet:
-                print(f"ai-bar: impossibile impostare lo spazio dock: {exc}", file=sys.stderr)
+                print(f"ai-bar: could not reserve space for the dock: {exc}", file=sys.stderr)
 
     def _install_css(self) -> None:
         provider = Gtk.CssProvider()
@@ -3426,6 +4160,22 @@ def system_session_action(command: str | list[str]) -> str | None:
     return None
 
 
+def run_text_command(argv: list[str], timeout: float = 2.0) -> str:
+    try:
+        completed = subprocess.run(
+            argv,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except Exception:
+        return ""
+    if completed.returncode != 0:
+        return ""
+    return completed.stdout.strip()
+
+
 def read_battery_state(
     power_supply_path: Path = Path("/sys/class/power_supply"),
 ) -> BatteryState | None:
@@ -3454,22 +4204,6 @@ def battery_icon_name(state: BatteryState) -> str:
     return f"battery-level-{level}{charging}-symbolic"
 
 
-def run_text_command(argv: list[str], timeout: float = 2.0) -> str:
-    try:
-        completed = subprocess.run(
-            argv,
-            check=False,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-        )
-    except Exception:
-        return ""
-    if completed.returncode != 0:
-        return ""
-    return completed.stdout.strip()
-
-
 def recording_audio_sources() -> list[tuple[str, str]]:
     output = run_text_command(["pactl", "--format=json", "list", "sources"])
     try:
@@ -3485,10 +4219,10 @@ def recording_audio_sources() -> list[tuple[str, str]]:
         name = source["name"]
         monitor = (bool(source.get("monitor_source")) or name.endswith(".monitor")
                    or source.get("properties", {}).get("device.class") == "monitor")
-        kind = "Audio del computer" if monitor else "Microfono / ingresso"
+        kind = "Computer audio" if monitor else "Microphone / input"
         label = source.get("description") or name
         if source.get("mute"):
-            label += " (silenziato)"
+            label += " (muted)"
         choices.append((name, f"{kind} — {label}"))
     return choices
 
@@ -3596,11 +4330,11 @@ def read_wifi_status() -> str:
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="ai-bar side toolbar")
-    parser.add_argument("--config", type=Path, default=None, help="percorso del file config JSON")
+    parser.add_argument("--config", type=Path, default=None, help="path to the JSON configuration file")
     parser.add_argument(
         "--print-default-config",
         action="store_true",
-        help="stampa la configurazione predefinita ed esce",
+        help="print the default configuration and exit",
     )
     return parser.parse_args(argv)
 
@@ -3616,7 +4350,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         config = load_config(args.config)
     except (OSError, json.JSONDecodeError, ConfigError) as exc:
-        print(f"ai-bar: configurazione non valida: {exc}", file=sys.stderr)
+        print(f"ai-bar: invalid configuration: {exc}", file=sys.stderr)
         return 2
 
     AiBarWindow(config, args.config)

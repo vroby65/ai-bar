@@ -7,6 +7,16 @@ from ai_bar.config import ConfigError, default_config, load_config, merge_config
 
 
 class MonitorConfigTests(unittest.TestCase):
+    def test_command_target_accepts_a_tools_action(self):
+        config = default_config()
+        config["launcher_groups"] = [{"title": "Tools", "buttons": [
+            {"label": "Voice", "target": "command", "command": ["voice-launcher"]},
+        ]}]
+        validate_config(config)
+        del config["launcher_groups"][0]["buttons"][0]["command"]
+        with self.assertRaises(ConfigError):
+            validate_config(config)
+
     def _config(self, **panel):
         config = default_config()
         config["panel"].update(panel)
@@ -39,6 +49,37 @@ class MonitorConfigTests(unittest.TestCase):
 
 
 class ConfigTests(unittest.TestCase):
+    def test_clock_command_defaults_when_loading_an_older_config(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            path.write_text(json.dumps({"clock": {"time_format": "%H:%M"}}))
+            config = load_config(path)
+
+        self.assertEqual(
+            config["clock"]["command"],
+            ["google-chrome", "https://calendar.google.com/"],
+        )
+        self.assertEqual(config["clock"]["time_format"], "%H:%M")
+
+    def test_clock_command_accepts_custom_commands_and_null(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            for command in (["firefox", "https://calendar.google.com/"], "gsimplecal", None):
+                with self.subTest(command=command):
+                    path.write_text(json.dumps({"clock": {"command": command}}))
+                    config = load_config(path)
+                    self.assertEqual(config["clock"]["command"], command)
+                    self.assertEqual(config["clock"]["date_format"], "%A %d %B %Y")
+
+    def test_clock_command_rejects_invalid_values(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            for command in ("", "   ", [], [42], False, 42, {}):
+                with self.subTest(command=command):
+                    path.write_text(json.dumps({"clock": {"command": command}}))
+                    with self.assertRaisesRegex(ConfigError, "clock.command"):
+                        load_config(path)
+
     def test_example_matches_default_config(self):
         example = Path(__file__).resolve().parents[1] / "config.example.json"
 
@@ -51,11 +92,11 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config["panel"]["side"], "left")
         self.assertTrue(config["panel"]["resizable"])
         self.assertEqual(config["tray"]["icon_size"], 16)
-        self.assertEqual(config["launcher_groups"][0]["buttons"][0]["label"], "Terminale")
+        self.assertEqual(config["launcher_groups"][0]["buttons"][0]["label"], "Terminal")
         self.assertTrue(all(button["maximized"] for button in config["launcher_groups"][0]["buttons"]))
         self.assertEqual(
             [button["label"] for button in config["launcher_groups"][1]["buttons"]],
-            ["App", "ZA", "or-codex", "DS Code", "Codex", "Calc", "Meteo", "terminal"],
+            ["App", "ZA", "or-codex", "DS Code", "Codex", "Calc", "Weather", "terminal"],
         )
         self.assertEqual(config["launcher_groups"][1]["buttons"][0]["target"], "window")
         self.assertEqual(
@@ -70,6 +111,7 @@ class ConfigTests(unittest.TestCase):
             ["volume", "display", "screenshot"],
         )
         self.assertEqual(config["tray"]["items"][0]["command"], ["pavucontrol", "-t", "2"])
+        self.assertEqual(config["tray"]["items"][1]["command"], ["mate-display-properties"])
         self.assertEqual(
             config["tray"]["items"][2]["command"],
             ["/usr/bin/mate-screenshot", "--area"],
@@ -182,6 +224,13 @@ class ConfigTests(unittest.TestCase):
 
             with self.assertRaises(ConfigError):
                 load_config(path)
+
+    def test_load_config_validates_launcher_app_id(self):
+        config = default_config()
+        config["launcher_groups"][0]["buttons"][0]["app_id"] = ""
+
+        with self.assertRaises(ConfigError):
+            validate_config(config)
 
     def test_load_config_accepts_window_and_url_targets(self):
         with tempfile.TemporaryDirectory() as directory:

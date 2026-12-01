@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Install AI-bar
+Comment=Install AI-bar and the Openbox theme with rounded corners
+Exec=python3 -c "import pathlib, subprocess, sys; status = subprocess.call(['bash', str(pathlib.Path(sys.argv[1]).parent / 'install.sh')]); input('Press Enter to close...'); sys.exit(status)" %k
+Icon=system-software-install
+Terminal=true
+Categories=System;

@@ -47,7 +47,7 @@ def ask_command(
     default = saved_command or "codex"
     while True:
         answer = input_fn(
-            f"Comando [{default}] ('edit' per aprire la configurazione): "
+            f"Command [{default}] ('edit' to open the configuration): "
         ).strip()
         command = answer or default
         if command.casefold() == "edit":
@@ -55,22 +55,22 @@ def ask_command(
         try:
             argv = shlex.split(command)
         except ValueError as exc:
-            print(f"Comando non valido: {exc}", file=output)
+            print(f"Invalid command: {exc}", file=output)
             continue
         if not argv:
-            print("Comando non valido.", file=output)
+            print("Invalid command.", file=output)
         elif which(argv[0]) is None:
-            print(f"{argv[0]} non è installato o non è nel PATH.", file=output)
+            print(f"{argv[0]} was not found on PATH.", file=output)
         else:
             return command
 
 
 def assistant_prompt(config_path: Path) -> str:
-    return f"""Sei l'assistente di configurazione di AI-bar.
-Lavora esclusivamente sul file JSON {config_path.resolve()}; non modificare il codice sorgente o altri file.
-Inizia leggendo la configurazione, poi chiedi all'utente quale comportamento vuole correggere e procedi attraverso un dialogo. Prima di modificare, esplicita le assunzioni rilevanti.
-Mantieni le personalizzazioni esistenti e cambia soltanto le chiavi necessarie. Il formato valido si ricava da `python3 -m ai_bar --print-default-config` e da `ai_bar.config.load_config`.
-Prima di concludere valida il file con `ai_bar.config.load_config` e riassumi con precisione le modifiche effettuate."""
+    return f"""You are the AI-bar configuration assistant.
+Work only on the JSON file {config_path.resolve()}. Leave the source code and other files untouched.
+Read the configuration first, then ask the user what behavior they want to fix and discuss it with them. State any relevant assumptions before editing.
+Preserve existing customizations and change only the necessary keys. Refer to `python3 -m ai_bar --print-default-config` and `ai_bar.config.load_config` for the supported format.
+Before finishing, validate the file with `ai_bar.config.load_config` and summarize the changes."""
 
 
 def command_name(command: str) -> str:
@@ -115,24 +115,24 @@ def run_dialogue(
                 text=True,
             )
         except OSError as exc:
-            print(f"Impossibile avviare {command}: {exc}", file=output)
+            print(f"Could not start {command}: {exc}", file=output)
             return 1
 
         response = (completed.stdout or completed.stderr or "").strip()
         if response:
             print(f"\n{command_name(command)}: {response}\n", file=output)
         if completed.returncode != 0:
-            print(f"{command} è terminato con stato {completed.returncode}.", file=output)
+            print(f"{command} exited with status {completed.returncode}.", file=output)
             return int(completed.returncode)
 
-        answer = input_fn("Tu (/fine per terminare): ").strip()
+        answer = input_fn("You (/exit to quit): ").strip()
         if answer.casefold() in {"/fine", "/esci", "/exit"}:
             return 0
         if not answer:
             continue
         conversation += (
-            f"\n\nAssistente: {response}\nUtente: {answer}"
-            "\nContinua il dialogo e applica al file soltanto le correzioni concordate."
+            f"\n\nAssistant: {response}\nUser: {answer}"
+            "\nContinue the conversation and apply only the agreed changes to the file."
         )
 
 
@@ -158,7 +158,7 @@ def run(
         return 0
 
     save_command(saved_path, command)
-    print(f"\nAvvio {command}...\n", file=output)
+    print(f"\nStarting {command}...\n", file=output)
     prompt = assistant_prompt(config_path)
     if command_name(command) in ONE_SHOT_COMMANDS:
         return run_dialogue(command, prompt, input_fn=input_fn, output=output)
@@ -168,7 +168,7 @@ def run(
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Assistente interattivo per configurare AI-bar")
+    parser = argparse.ArgumentParser(description="Interactive configuration assistant for AI-bar")
     parser.add_argument("--config", type=Path, required=True)
     return parser.parse_args(argv)
 
@@ -178,7 +178,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return run(args.config)
     except (EOFError, KeyboardInterrupt):
-        print("\nSelezione annullata.")
+        print("\nSelection canceled.")
         return 130
     except (OSError, RuntimeError) as exc:
         print(f"\n{exc}", file=sys.stderr)

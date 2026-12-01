@@ -29,7 +29,7 @@ class ConfigAssistantTests(unittest.TestCase):
         )
 
         self.assertEqual(command, "claude")
-        self.assertIn("Comando", prompts[0])
+        self.assertIn("Command", prompts[0])
         self.assertNotIn("1.", prompts[0])
 
     def test_saved_command_is_the_default_choice(self):
@@ -54,7 +54,7 @@ class ConfigAssistantTests(unittest.TestCase):
         )
 
     def test_known_agent_commands_receive_the_initial_instruction(self):
-        prompt = "Correggi la configurazione"
+        prompt = "Fix the configuration"
         expected = {
             "codex": ["codex", prompt],
             "claude": ["claude", prompt],
@@ -69,17 +69,17 @@ class ConfigAssistantTests(unittest.TestCase):
                 self.assertEqual(agent_command_argv(command, prompt), argv)
 
     def test_one_shot_agent_is_wrapped_in_a_continuing_dialogue(self):
-        answers = iter(["Sposta il pannello a destra", "/fine"])
+        answers = iter(["Move the panel to the right", "/exit"])
         run_command = Mock(
             side_effect=[
-                SimpleNamespace(returncode=0, stdout="Cosa vuoi correggere?\n", stderr=""),
-                SimpleNamespace(returncode=0, stdout="Configurazione corretta.\n", stderr=""),
+                SimpleNamespace(returncode=0, stdout="What would you like to fix?\n", stderr=""),
+                SimpleNamespace(returncode=0, stdout="Configuration updated.\n", stderr=""),
             ]
         )
 
         result = run_dialogue(
             "hermes",
-            "Istruzione iniziale",
+            "Initial instruction",
             input_fn=lambda _prompt: next(answers),
             output=io.StringIO(),
             run_command=run_command,
@@ -88,8 +88,8 @@ class ConfigAssistantTests(unittest.TestCase):
         self.assertEqual(result, 0)
         self.assertEqual(run_command.call_count, 2)
         second_prompt = run_command.call_args_list[1].args[0][-1]
-        self.assertIn("Assistente: Cosa vuoi correggere?", second_prompt)
-        self.assertIn("Utente: Sposta il pannello a destra", second_prompt)
+        self.assertIn("Assistant: What would you like to fix?", second_prompt)
+        self.assertIn("User: Move the panel to the right", second_prompt)
 
     def test_edit_opens_the_active_config_in_the_configured_editor(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -142,7 +142,7 @@ class ConfigAssistantTests(unittest.TestCase):
             argv = execvp.call_args.args[1]
             self.assertEqual(argv[0], "codex")
             self.assertIn(str(config_path), argv[-1])
-            self.assertIn("chiedi all'utente", argv[-1])
+            self.assertIn("ask the user", argv[-1])
 
     def test_load_saved_command_accepts_legacy_agent_preference(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -155,8 +155,8 @@ class ConfigAssistantTests(unittest.TestCase):
         prompt = assistant_prompt(Path("/tmp/config.json"))
 
         self.assertIn("/tmp/config.json", prompt)
-        self.assertIn("non modificare il codice sorgente", prompt)
-        self.assertIn("valida", prompt)
+        self.assertIn("Leave the source code and other files untouched", prompt)
+        self.assertIn("validate", prompt)
 
 
 if __name__ == "__main__":

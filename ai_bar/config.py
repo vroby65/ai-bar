@@ -34,6 +34,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "clock": {
         "time_format": "%H:%M:%S",
         "date_format": "%A %d %B %Y",
+        "command": ["google-chrome", "https://calendar.google.com/"],
     },
     "tray": {
         "xembed": True,
@@ -50,7 +51,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
                 "type": "display",
                 "label": "Display",
                 "icon": "preferences-desktop-display-symbolic",
-                "command": ["arandr"],
+                "command": ["mate-display-properties"],
                 "icon_only": True,
             },
             {
@@ -71,7 +72,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
             "columns": 4,
             "buttons": [
                 {
-                    "label": "Terminale",
+                    "label": "Terminal",
                     "icon": "utilities-terminal-symbolic",
                     "command": ["gnome-terminal"],
                     "maximized": True,
@@ -137,7 +138,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
                     "target": "window",
                 },
                 {
-                    "label": "Meteo",
+                    "label": "Weather",
                     "icon": "weather-few-clouds-symbolic",
                     "url": "https://www.ilmeteo.it",
                     "target": "url",
@@ -232,7 +233,7 @@ def load_config(path: str | os.PathLike[str] | None = None) -> dict[str, Any]:
         with path.open("r", encoding="utf-8") as fh:
             user_config = json.load(fh)
         if not isinstance(user_config, dict):
-            raise ConfigError("Il file di configurazione deve contenere un oggetto JSON.")
+            raise ConfigError("The configuration file must contain a JSON object.")
         config = merge_config(config, user_config)
 
     validate_config(config)
@@ -261,47 +262,58 @@ def validate_config(config: dict[str, Any]) -> None:
     panel = config.get("panel", {})
     side = panel.get("side")
     if side not in {"left", "right"}:
-        raise ConfigError("panel.side deve essere 'left' oppure 'right'.")
+        raise ConfigError("panel.side must be 'left' or 'right'.")
 
     width = panel.get("width")
     if not isinstance(width, int) or width < 120:
-        raise ConfigError("panel.width deve essere un intero maggiore o uguale a 120.")
+        raise ConfigError("panel.width must be an integer of at least 120.")
 
     resizable = panel.get("resizable", True)
     if not isinstance(resizable, bool):
-        raise ConfigError("panel.resizable deve essere true oppure false.")
+        raise ConfigError("panel.resizable must be true or false.")
 
     monitor = panel.get("monitor")
     if monitor is not None and not _is_monitor_reference(monitor):
         raise ConfigError(
-            "panel.monitor deve essere null, un indice intero non negativo "
-            "oppure il nome di un connettore (es. \"DP-1\")."
+            'panel.monitor must be null, a nonnegative monitor index, '
+            'or a connector name such as "DP-1".'
         )
 
     launch_monitor = panel.get("launch_monitor")
     if (launch_monitor is not None and launch_monitor != "auto"
             and not _is_monitor_reference(launch_monitor)):
         raise ConfigError(
-            "panel.launch_monitor deve essere null, \"auto\", un indice "
-            "intero non negativo oppure il nome di un connettore."
+            'panel.launch_monitor must be null, "auto", a nonnegative monitor index, '
+            'or a connector name.'
         )
+
+    clock_command = config.get("clock", {}).get("command")
+    if clock_command is not None:
+        validate_command(clock_command, "clock.command")
 
     for group in config.get("launcher_groups", []):
         columns = group.get("columns", 1)
         if not isinstance(columns, int) or columns < 1:
-            raise ConfigError("launcher_groups[].columns deve essere un intero positivo.")
+            raise ConfigError("launcher_groups[].columns must be a positive integer.")
         for button in group.get("buttons", []):
-            target = button.get("target")
-            if target is not None and target not in {"terminal", "window", "url"}:
+            app_id = button.get("app_id")
+            if app_id is not None and (
+                not isinstance(app_id, str) or not app_id.strip()
+            ):
                 raise ConfigError(
-                    "launcher_groups[].buttons[].target deve essere 'terminal', 'window' oppure 'url'."
+                    "launcher_groups[].buttons[].app_id must be a nonempty string."
+                )
+            target = button.get("target")
+            if target is not None and target not in {"terminal", "window", "url", "command"}:
+                raise ConfigError(
+                    "launcher_groups[].buttons[].target must be 'terminal', 'window', 'url', or 'command'."
                 )
             if not isinstance(button.get("maximized", False), bool):
-                raise ConfigError("launcher_groups[].buttons[].maximized deve essere true oppure false.")
+                raise ConfigError("launcher_groups[].buttons[].maximized must be true or false.")
             if target == "url":
                 url = button.get("url")
                 if not isinstance(url, str) or not url.strip():
-                    raise ConfigError("launcher_groups[].buttons[].url deve essere un URL non vuoto.")
+                    raise ConfigError("launcher_groups[].buttons[].url must be a nonempty URL.")
                 if button.get("command") is not None:
                     validate_command(button.get("command"), "launcher_groups[].buttons[].command")
             else:
@@ -309,7 +321,7 @@ def validate_config(config: dict[str, Any]) -> None:
 
     for item in config.get("tray", {}).get("items", []):
         if not isinstance(item.get("icon_only", False), bool):
-            raise ConfigError("tray.items[].icon_only deve essere true oppure false.")
+            raise ConfigError("tray.items[].icon_only must be true or false.")
         if item.get("type") == "command":
             validate_command(item.get("command"), "tray.items[].command")
         elif item.get("command") is not None:
@@ -318,7 +330,7 @@ def validate_config(config: dict[str, Any]) -> None:
     for button in config.get("quick_launchers", []):
         validate_command(button.get("command"), "quick_launchers[].command")
         if not isinstance(button.get("integrated", False), bool):
-            raise ConfigError("quick_launchers[].integrated deve essere true oppure false.")
+            raise ConfigError("quick_launchers[].integrated must be true or false.")
 
     command = config.get("terminal", {}).get("command")
     if command is not None:
@@ -327,13 +339,13 @@ def validate_config(config: dict[str, Any]) -> None:
     acceleration = config.get("webview", {}).get("hardware_acceleration", "never")
     if acceleration not in WEBVIEW_ACCELERATION_POLICIES:
         allowed = ", ".join(f"'{value}'" for value in WEBVIEW_ACCELERATION_POLICIES)
-        raise ConfigError(f"webview.hardware_acceleration deve essere {allowed}.")
+        raise ConfigError(f"webview.hardware_acceleration must be {allowed}.")
 
     for button in config.get("session_buttons", []):
         action = button.get("action")
         if action is not None:
             if action != "reload":
-                raise ConfigError("session_buttons[].action deve essere 'reload'.")
+                raise ConfigError("session_buttons[].action must be 'reload'.")
         else:
             validate_command(button.get("command"), "session_buttons[].command")
 
@@ -343,4 +355,4 @@ def validate_command(command: Any, field: str) -> None:
         return
     if isinstance(command, list) and command and all(isinstance(part, str) for part in command):
         return
-    raise ConfigError(f"{field} deve essere una stringa non vuota o una lista di stringhe.")
+    raise ConfigError(f"{field} must be a nonempty string or a list of strings.")

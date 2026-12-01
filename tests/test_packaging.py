@@ -1,4 +1,8 @@
+import configparser
 import json
+import shlex
+import shutil
+import sys
 import os
 import subprocess
 import tempfile
@@ -59,9 +63,27 @@ class PackagingTests(unittest.TestCase):
 
     def test_installer_provides_screen_capture_dependencies(self):
         installer = (ROOT / "install.sh").read_text(encoding="utf-8")
-        packages = installer.split("APT_PACKAGES=(", 1)[1].split(")", 1)[0].split()
-        self.assertIn("ffmpeg", packages)
-        self.assertIn("mate-screenshot", packages)
+        self.assertIn("    ffmpeg\n", installer)
+        self.assertIn("    mate-utils\n", installer)
+
+    def test_installer_provides_xkill(self):
+        installer = (ROOT / "install.sh").read_text(encoding="utf-8")
+        self.assertIn("    x11-utils\n", installer)
+
+    def test_installer_provides_mate_display_settings(self):
+        installer = (ROOT / "install.sh").read_text(encoding="utf-8")
+
+        self.assertIn("    mate-control-center\n", installer)
+
+    def test_installer_applies_mintupdate_tray_fix_when_installed(self):
+        installer = (ROOT / "install.sh").read_text(encoding="utf-8")
+
+        self.assertIn(
+            'if [ -f /usr/lib/linuxmint/mintUpdate/mintUpdate.py ]; then\n'
+            '    sudo /usr/bin/python3 "$PROJECT_DIR/scripts/patch-mintupdate.py"\n'
+            'fi',
+            installer,
+        )
 
     def test_installer_enables_gnome_keyring_for_lightdm(self):
         installer = (ROOT / "install.sh").read_text(encoding="utf-8")
@@ -88,14 +110,78 @@ class PackagingTests(unittest.TestCase):
         end = installer.index(end_marker, start)
         shipped_config = json.loads(installer[start:end])
 
-        self.assertEqual(shipped_config["tray"]["items"][2]["command"],
-                         ["/usr/bin/mate-screenshot", "--area"])
         self.assertEqual(shipped_config["panel"]["side"], "left")
+        self.assertEqual(
+            shipped_config["tray"]["items"][1]["command"], ["mate-display-properties"]
+        )
+        self.assertEqual(
+            shipped_config["tray"]["items"][2]["command"],
+            ["/usr/bin/mate-screenshot", "--area"],
+        )
         self.assertEqual(shipped_config["launcher_groups"][1]["title"], "Tools")
         self.assertIn(
             "or-codex",
             [button["label"] for button in shipped_config["launcher_groups"][1]["buttons"]],
         )
+
+    def test_installer_includes_picom_and_the_window_profile(self):
+        installer = (ROOT / "install.sh").read_text(encoding="utf-8")
+        self.assertIn("    picom\n", installer)
+        self.assertIn('python3 "$PROJECT_DIR/scripts/install-picom.py"', installer)
+        theme = (ROOT / "packaging/themes/Aura Midnight/openbox-3/themerc").read_text()
+        self.assertIn("border.width: 2\n", theme)
+        self.assertIn("window.active.border.color: #b0b0b0", theme)
+        self.assertIn("window.inactive.border.color: #808080", theme)
+
+    def test_picom_profile_installs_for_another_user_and_preserves_originals(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            config_home = Path(temporary_directory) / 'config with spaces and "quotes"'
+            config_home.mkdir()
+            config = config_home / "picom.conf"
+            config.write_text("vsync = true;\n")
+            environment = dict(os.environ, XDG_CONFIG_HOME=str(config_home))
+            command = [sys.executable, ROOT / "scripts/install-picom.py"]
+            subprocess.run(command, env=environment, check=True)
+
+            contents = config.read_text()
+            self.assertIn('backend = "glx";', contents)
+            self.assertIn("corner-radius = 14;", contents)
+            for state in ("MAXIMIZED_VERT", "MAXIMIZED_HORZ", "FULLSCREEN"):
+                self.assertIn("_NET_WM_STATE_" + state, contents)
+            shader = config_home / "picom/csd-border.glsl"
+            self.assertEqual(shader.read_bytes(), (ROOT / "packaging/picom/csd-border.glsl").read_bytes())
+            self.assertIn(json.dumps(str(shader))[1:-1], contents)
+            self.assertNotIn("/home/user", contents)
+            self.assertNotIn("@SHADER_PATH@", contents)
+            self.assertEqual(config.with_name("picom.conf.ai-bar.bak").read_text(), "vsync = true;\n")
+
+            autostart = configparser.ConfigParser(interpolation=None)
+            autostart.read(config_home / "autostart/picom.desktop")
+            self.assertEqual(autostart["Desktop Entry"]["Exec"], "picom")
+            self.assertEqual(autostart["Desktop Entry"]["OnlyShowIn"], "OPENBOX;")
+            subprocess.run(command, env=environment, check=True)
+            self.assertEqual(config.read_text(), contents)
+            self.assertEqual(config.with_name("picom.conf.ai-bar.bak").read_text(), "vsync = true;\n")
+
+    def test_clickable_installer_runs_from_a_checkout_with_spaces(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            checkout = Path(temporary_directory) / "checkout with spaces"
+            checkout.mkdir()
+            launcher = checkout / "Install AI-bar.desktop"
+            shutil.copyfile(ROOT / launcher.name, launcher)
+            marker = checkout / "installer-ran"
+            (checkout / "install.sh").write_text(
+                '#!/usr/bin/env bash\nprintf done > "$(dirname -- "$0")/installer-ran"\n'
+            )
+            desktop = configparser.ConfigParser(interpolation=None)
+            desktop.read(launcher)
+            self.assertEqual(desktop["Desktop Entry"]["Name"], "Install AI-bar")
+            self.assertEqual(desktop["Desktop Entry"]["Terminal"], "true")
+            argv = shlex.split(desktop["Desktop Entry"]["Exec"])
+            argv = [str(launcher) if arg == "%k" else arg for arg in argv]
+            completed = subprocess.run(argv, input="\n", text=True, capture_output=True, check=True)
+            self.assertIn("Press Enter to close", completed.stdout)
+            self.assertEqual(marker.read_text(), "done")
 
     def test_installer_and_session_launcher_have_valid_shell_syntax(self):
         for path in (
@@ -332,7 +418,10 @@ class PackagingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary_directory:
             temporary = Path(temporary_directory)
             openbox = temporary / "openbox-session"
-            openbox.write_text("#!/usr/bin/env bash\nsleep 0.2\n", encoding="utf-8")
+            openbox.write_text(
+                '#!/usr/bin/env bash\ncat /proc/self/cgroup > "$OPENBOX_CGROUP_LOG"\nsleep 0.2\n',
+                encoding="utf-8",
+            )
             openbox.chmod(0o755)
 
             agent_log = temporary / "polkit-agent.log"
@@ -342,6 +431,7 @@ class PackagingTests(unittest.TestCase):
                     """\
                     #!/usr/bin/env bash
                     printf 'started\n' >> "$POLKIT_AGENT_TEST_LOG"
+                    cat /proc/self/cgroup > "$POLKIT_CGROUP_LOG"
                     sleep 5
                     """
                 ),
@@ -374,6 +464,8 @@ class PackagingTests(unittest.TestCase):
                     "OPENBOX_SESSION": str(openbox),
                     "POLKIT_AUTH_AGENT": str(agent),
                     "POLKIT_AGENT_TEST_LOG": str(agent_log),
+                    "POLKIT_CGROUP_LOG": str(temporary / "polkit-cgroup"),
+                    "OPENBOX_CGROUP_LOG": str(temporary / "openbox-cgroup"),
                     "XDG_CONFIG_HOME": str(temporary / "config"),
                 }
             )
@@ -386,6 +478,9 @@ class PackagingTests(unittest.TestCase):
             )
 
             self.assertEqual(agent_log.read_text(encoding="utf-8"), "started\n")
+            session_cgroup = Path("/proc/self/cgroup").read_text(encoding="utf-8")
+            self.assertEqual((temporary / "polkit-cgroup").read_text(), session_cgroup)
+            self.assertEqual((temporary / "openbox-cgroup").read_text(), session_cgroup)
 
     def test_session_launcher_handles_reboot_inside_the_login_session(self):
         with tempfile.TemporaryDirectory() as temporary_directory:

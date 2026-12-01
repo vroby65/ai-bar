@@ -20,29 +20,33 @@ APT_PACKAGES=(
     gnome-keyring
     libpam-gnome-keyring
     python3-xlib
+    python3-xdg
     openbox
+    picom
     policykit-1-gnome
     pipx
     pulseaudio-utils
     pavucontrol
+    ffmpeg
+    x11-utils
+    mate-control-center
+    mate-utils
     network-manager
     yad
-    ffmpeg
-    mate-screenshot
 )
 
 if [ "$EUID" -eq 0 ]; then
-    echo "Esegui questo installer come utente normale, senza sudo." >&2
+    echo "Run this installer as a regular user without sudo." >&2
     exit 1
 fi
 
 if ! command -v apt-get >/dev/null 2>&1 || ! command -v dpkg-query >/dev/null 2>&1; then
-    echo "Questo installer richiede una distribuzione Debian, Ubuntu o Linux Mint." >&2
+    echo "This installer requires Debian, Ubuntu, or Linux Mint." >&2
     exit 1
 fi
 
 if ! command -v sudo >/dev/null 2>&1; then
-    echo "sudo e' necessario per installare dipendenze e file di sessione." >&2
+    echo "sudo is required to install dependencies and session files." >&2
     exit 1
 fi
 
@@ -54,20 +58,24 @@ for package in "${APT_PACKAGES[@]}"; do
 done
 
 if [ "${#missing_packages[@]}" -gt 0 ]; then
-    echo "Installazione dipendenze di sistema: ${missing_packages[*]}"
+    echo "Installing system dependencies: ${missing_packages[*]}"
     sudo apt-get update
     sudo apt-get install -y "${missing_packages[@]}"
 fi
 
-echo "Abilitazione del keyring per LightDM..."
+if [ -f /usr/lib/linuxmint/mintUpdate/mintUpdate.py ]; then
+    sudo /usr/bin/python3 "$PROJECT_DIR/scripts/patch-mintupdate.py"
+fi
+
+echo "Enabling the keyring for LightDM..."
 systemctl --user unmask gnome-keyring-daemon.service gnome-keyring-daemon.socket
 systemctl --user enable gnome-keyring-daemon.socket
 
-echo "Installazione del comando ai-bar..."
+echo "Installing the ai-bar command..."
 pipx install --editable --force --system-site-packages --python /usr/bin/python3 "$PROJECT_DIR"
 
 if [ ! -x "$AI_BAR_BIN" ]; then
-    echo "pipx non ha creato il comando atteso: $AI_BAR_BIN" >&2
+    echo "pipx did not create the expected command: $AI_BAR_BIN" >&2
     exit 1
 fi
 
@@ -103,7 +111,7 @@ if [ ! -f "$CONFIG_FILE" ]; then
         "type": "display",
         "label": "Display",
         "icon": "preferences-desktop-display-symbolic",
-        "command": ["arandr"],
+        "command": ["mate-display-properties"],
         "icon_only": true
       },
       {
@@ -121,7 +129,7 @@ if [ ! -f "$CONFIG_FILE" ]; then
       "columns": 4,
       "buttons": [
         {
-          "label": "Terminale",
+          "label": "Terminal",
           "icon": "utilities-terminal-symbolic",
           "command": ["gnome-terminal"],
           "maximized": true
@@ -183,7 +191,7 @@ if [ ! -f "$CONFIG_FILE" ]; then
           "target": "window"
         },
         {
-          "label": "Meteo",
+          "label": "Weather",
           "icon": "weather-few-clouds-symbolic",
           "url": "https://www.ilmeteo.it",
           "target": "url"
@@ -266,10 +274,10 @@ if [ ! -f "$CONFIG_FILE" ]; then
   ]
 }
 AI_BAR_CONFIG_EOF
-    echo "Configurazione creata: $CONFIG_FILE"
+    echo "Created configuration: $CONFIG_FILE"
 fi
 
-echo "Installazione del tema openbox Aura Midnight..."
+echo "Installing the Aura Midnight Openbox theme..."
 mkdir -p "$HOME/.themes"
 cp -r "$PROJECT_DIR/packaging/themes/Aura Midnight" "$HOME/.themes/"
 
@@ -285,24 +293,27 @@ if [ ! -f "$HOME/.config/openbox/rc.xml" ]; then
   </theme>
 </openbox_config>
 EOF
-    echo "Configurazione openbox creata con il tema Aura Midnight: $HOME/.config/openbox/rc.xml"
+    echo "Created the Openbox configuration with the Aura Midnight theme: $HOME/.config/openbox/rc.xml"
 fi
 
-echo "Installazione dei collegamenti dei comandi..."
+echo "Installing rounded window corners and light borders..."
+python3 "$PROJECT_DIR/scripts/install-picom.py"
+
+echo "Installing command symlinks..."
 sudo ln -sfn -- "$AI_BAR_BIN" /usr/local/bin/ai-bar
 sudo ln -sfn -- "$PROJECT_DIR/scripts/ai-bar-openbox-session" /usr/local/bin/ai-bar-openbox-session
 sudo ln -sfn -- "$PROJECT_DIR/scripts/ai-bar-askpass" /usr/local/bin/ai-bar-askpass
 
-echo "Installazione della sessione AI Bar Openbox..."
+echo "Installing the AI Bar Openbox session..."
 sudo install -Dm644 \
     "$PROJECT_DIR/packaging/ai-bar-openbox.desktop" \
     /usr/share/xsessions/ai-bar-openbox.desktop
 
-echo "Installazione completata."
+echo "Installation complete."
 echo "Tool: /usr/local/bin/ai-bar"
-echo "Sessione: AI Bar Openbox"
+echo "Session: AI Bar Openbox"
 
 case ":$PATH:" in
     *":$AI_BAR_BIN_DIR:"*) ;;
-    *) echo "Aggiungi $AI_BAR_BIN_DIR al PATH oppure riapri il terminale." ;;
+    *) echo "Add $AI_BAR_BIN_DIR to PATH or reopen the terminal." ;;
 esac
