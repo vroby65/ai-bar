@@ -140,6 +140,8 @@ with `config.example.json` and customize:
 - `launcher_groups[].columns`: maximum tool buttons per row. The Tools group
   uses four columns by default, so twelve tools fit in three compact rows at the
   default panel width. Buttons wrap into more rows on a narrower panel.
+  Drag a tool onto another button in its group to move it to that position.
+  AI-bar saves the new order in the current configuration.
 - `launcher_groups[].buttons[].app_id`: stable application identifier saved
   automatically when an open window is pinned
 - `launcher_groups[].buttons[].target`: where the button opens its content;

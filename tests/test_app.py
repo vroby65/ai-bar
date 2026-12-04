@@ -1054,6 +1054,67 @@ class ClockLayoutTests(unittest.TestCase):
 
         group.destroy()
 
+    def test_dragging_a_tool_reorders_the_widgets_and_saves_the_group(self):
+        first = {"label": "One", "command": ["one"], "target": "terminal"}
+        pinned = {"label": "Firefox", "command": ["firefox"]}
+        second = {"label": "Two", "command": ["two"], "target": "terminal"}
+        third = {"label": "Three", "command": ["three"], "target": "terminal"}
+        group = {"title": "Tools", "columns": 2, "buttons": [first, pinned, second, third]}
+        window = AiBarWindow.__new__(AiBarWindow)
+        window.launcher_buttons = {}
+        window._switch_terminal = Mock()
+        window.config = {"launcher_groups": [group]}
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        window.config_path = Path(directory) / "config.json"
+        widget = window._build_launcher_group(group)
+        self.addCleanup(widget.destroy)
+        flow = widget.get_children()[-1]
+        source, middle, destination = [child.get_child() for child in flow.get_children()]
+        source.get_style_context().add_class("active-launcher")
+        context = Gdk.DragContext()
+
+        with (
+            patch.object(Gtk, "drag_get_source_widget", return_value=source),
+            patch.object(Gtk, "drag_finish") as finish,
+        ):
+            self.assertTrue(destination.emit("drag-drop", context, 5, 5, 42))
+
+        finish.assert_called_once_with(context, True, False, 42)
+        self.assertEqual([child.get_child() for child in flow.get_children()], [middle, destination, source])
+        self.assertTrue(source.get_style_context().has_class("active-launcher"))
+        self.assertEqual(group["buttons"], [second, pinned, third, first])
+        self.assertEqual(json.loads(window.config_path.read_text()), window.config)
+        window._switch_terminal.assert_not_called()
+        source.emit("clicked")
+        window._switch_terminal.assert_called_once_with(["one"], "One")
+
+    def test_dragging_a_tool_leaves_the_order_intact_when_saving_fails(self):
+        buttons = [
+            {"label": "One", "command": ["one"], "target": "terminal"},
+            {"label": "Two", "command": ["two"], "target": "terminal"},
+        ]
+        group = {"title": "Tools", "buttons": buttons[:]}
+        window = AiBarWindow.__new__(AiBarWindow)
+        window.launcher_buttons = {}
+        window._save_current_config = Mock(return_value=False)
+        widget = window._build_launcher_group(group)
+        self.addCleanup(widget.destroy)
+        flow = widget.get_children()[-1]
+        source, destination = [child.get_child() for child in flow.get_children()]
+        context = Gdk.DragContext()
+
+        with (
+            patch.object(Gtk, "drag_get_source_widget", return_value=source),
+            patch.object(Gtk, "drag_finish") as finish,
+            patch.object(GLib, "idle_add") as show_error,
+        ):
+            self.assertTrue(destination.emit("drag-drop", context, 5, 5, 42))
+
+        finish.assert_called_once_with(context, False, False, 42)
+        show_error.assert_called_once()
+        self.assertEqual(group["buttons"], buttons)
+        self.assertEqual([child.get_child() for child in flow.get_children()], [source, destination])
+
     @patch("ai_bar.app.GLib.timeout_add_seconds")
     @patch("ai_bar.app.XEmbedTrayHost")
     @patch("ai_bar.app.XAppStatusIconHost")
@@ -1907,9 +1968,9 @@ class ClockLayoutTests(unittest.TestCase):
             {
                 "title": "",
                 "buttons": [
-                    {"label": "One", "command": ["one"]},
-                    {"label": "Two", "command": ["two"]},
-                    {"label": "Three", "command": ["three"]},
+                    {"label": "One", "command": ["one"], "target": "command"},
+                    {"label": "Two", "command": ["two"], "target": "command"},
+                    {"label": "Three", "command": ["three"], "target": "command"},
                 ],
             }
         )
@@ -1985,15 +2046,17 @@ class ClockLayoutTests(unittest.TestCase):
         window.reload_button = None
         window._build_clock = lambda: Gtk.Label()
         window._build_tray_row = lambda: Gtk.Label()
-        window._build_launcher_group = Mock(return_value=Gtk.Label())
         window._build_terminal = lambda _command: Gtk.Label()
         window._build_detach_bar = lambda: Gtk.Label()
         window._build_session_buttons = lambda: Gtk.Label()
 
         root = window._build_content()
 
-        window._build_launcher_group.assert_called_once_with(
-            {"title": "Apps", "buttons": [tool]}
+        content = root.get_children()[0].get_child().get_child()
+        flow = content.get_children()[3].get_children()[-1]
+        self.assertEqual(
+            [child.get_child().get_tooltip_text() for child in flow.get_children()],
+            ["Codex"],
         )
         root.destroy()
 

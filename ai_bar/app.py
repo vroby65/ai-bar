@@ -1030,6 +1030,11 @@ button.launcher-button {
   padding: 0;
 }
 
+button.launcher-button:drop(active) {
+  outline: 2px solid #ffea00;
+  outline-offset: -3px;
+}
+
 button.window-button.pinned-window,
 button.launcher-button.active-launcher {
   border-color: #f2f2ee;
@@ -1317,17 +1322,8 @@ class AiBarWindow(Gtk.Window):
         content.pack_start(self._build_quick_launcher_bar(), False, False, 0)
 
         for group in self.config.get("launcher_groups", []):
-            internal_buttons = [
-                button for button in group.get("buttons", [])
-                if button.get("target") is not None
-            ]
-            if internal_buttons:
-                content.pack_start(
-                    self._build_launcher_group({**group, "buttons": internal_buttons}),
-                    False,
-                    False,
-                    0,
-                )
+            if any(button.get("target") is not None for button in group.get("buttons", [])):
+                content.pack_start(self._build_launcher_group(group), False, False, 0)
 
         self.terminal_notebook = ToolNotebook()
         self.terminal_notebook.get_style_context().add_class("terminal-wrap")
@@ -2086,12 +2082,12 @@ class AiBarWindow(Gtk.Window):
         path = self.config_path or default_config_path()
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(
-                json.dumps(self.config, indent=2, ensure_ascii=False) + "\n",
-                encoding="utf-8",
+            contents = json.dumps(self.config, indent=2, ensure_ascii=False) + "\n"
+            Gio.File.new_for_path(str(path)).replace_contents(
+                contents.encode("utf-8"), None, False, Gio.FileCreateFlags.NONE, None,
             )
-        except OSError as exc:
-            print(f"ai-bar: impossibile salvare il pin: {exc}", file=sys.stderr)
+        except (OSError, GLib.Error) as exc:
+            print(f"ai-bar: impossibile salvare la configurazione: {exc}", file=sys.stderr)
             return False
         return True
 
@@ -2145,7 +2141,7 @@ class AiBarWindow(Gtk.Window):
             label.get_style_context().add_class("section-title")
             box.pack_start(label, False, False, 0)
 
-        buttons = list(group.get("buttons", []))
+        buttons = [button for button in group.get("buttons", []) if button.get("target") is not None]
         flow = Gtk.FlowBox()
         flow.get_style_context().add_class("launcher-flow")
         flow.set_selection_mode(Gtk.SelectionMode.NONE)
@@ -2155,6 +2151,9 @@ class AiBarWindow(Gtk.Window):
         flow.set_min_children_per_line(1)
         max_columns = max(1, len(buttons))
         flow.set_max_children_per_line(min(group.get("columns", max_columns), max_columns))
+        targets = [Gtk.TargetEntry.new(
+            f"application/x-ai-bar-tool-{id(flow)}", Gtk.TargetFlags.SAME_APP, 0,
+        )]
 
         for color_index, button_config in enumerate(buttons):
             button = self._build_launcher_button(
@@ -2163,9 +2162,52 @@ class AiBarWindow(Gtk.Window):
                 color_index=color_index,
             )
             self._add_flow_child(flow, button)
+            if len(buttons) > 1:
+                button.drag_source_set(Gdk.ModifierType.BUTTON1_MASK, targets, Gdk.DragAction.MOVE)
+                if icon_name := button_config.get("icon"):
+                    button.drag_source_set_icon_name(str(icon_name))
+                button.drag_dest_set(
+                    Gtk.DestDefaults.MOTION | Gtk.DestDefaults.HIGHLIGHT,
+                    targets, Gdk.DragAction.MOVE,
+                )
+                button.connect("drag-drop", self._drop_launcher, group)
 
         box.pack_start(flow, False, False, 0)
         return box
+
+    def _drop_launcher(
+        self, button: Gtk.Button, context: Gdk.DragContext, _x: int, _y: int,
+        timestamp: int, group: dict[str, Any],
+    ) -> bool:
+        target = button.get_parent()
+        flow = target.get_parent()
+        source_button = Gtk.drag_get_source_widget(context)
+        source = source_button.get_parent() if source_button is not None else None
+        if source is None or source.get_parent() is not flow:
+            return False
+
+        old_index, new_index = source.get_index(), target.get_index()
+        if old_index == new_index:
+            Gtk.drag_finish(context, True, False, timestamp)
+            return True
+
+        buttons = group["buttons"]
+        previous = buttons[:]
+        slots = [index for index, tool in enumerate(buttons) if tool.get("target") is not None]
+        order = [buttons[index] for index in slots]
+        order.insert(new_index, order.pop(old_index))
+        for index, tool in zip(slots, order):
+            buttons[index] = tool
+
+        saved = self._save_current_config()
+        Gtk.drag_finish(context, saved, False, timestamp)
+        if saved:
+            flow.remove(source)
+            flow.insert(source, new_index)
+        else:
+            buttons[:] = previous
+            GLib.idle_add(self._show_error, "Impossibile salvare il nuovo ordine dei Tools.")
+        return True
 
     def _build_launcher_button(
         self,
