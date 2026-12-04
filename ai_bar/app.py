@@ -1022,7 +1022,7 @@ button.session-button {
 
 button.launcher-button {
   min-height: 34px;
-  padding: 1px 6px;
+  padding: 2px 6px;
   font-size: 11px;
 }
 

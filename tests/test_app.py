@@ -1014,6 +1014,9 @@ class ClockLayoutTests(unittest.TestCase):
         flow = group.get_children()[-1]
         buttons = [child.get_child() for child in flow.get_children()]
         self.assertEqual([button.get_tooltip_text() for button in buttons], labels)
+        for button in buttons:
+            padding = button.get_style_context().get_padding(button.get_state_flags())
+            self.assertEqual((padding.top, padding.bottom), (2, 2))
 
         allocation = Gdk.Rectangle()
         allocation.width = 380
@@ -1021,7 +1024,7 @@ class ClockLayoutTests(unittest.TestCase):
         flow.size_allocate(allocation)
         rows = [button.get_allocation().y for button in buttons]
         self.assertEqual([rows.count(row) for row in sorted(set(rows))], [4, 4, 4])
-        self.assertLessEqual(allocation.height, 130)
+        self.assertLessEqual(allocation.height, 136)
 
         allocation.width = 160
         allocation.height = flow.get_preferred_height_for_width(160).natural_height
