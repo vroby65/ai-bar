@@ -989,10 +989,44 @@ class ClockLayoutTests(unittest.TestCase):
             row.destroy()
             Gtk.StyleContext.remove_provider_for_screen(Gdk.Screen.get_default(), provider)
 
-    def test_tool_buttons_are_compact(self):
-        launcher_css = CSS.split("button.launcher-button {", 1)[1].split("}", 1)[0]
+    def test_compact_tools_fit_four_per_row_and_wrap_on_a_narrow_panel(self):
+        screen = Gdk.Screen.get_default()
+        provider = Gtk.CssProvider()
+        provider.load_from_data(CSS.encode())
+        Gtk.StyleContext.add_provider_for_screen(
+            screen, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
+        )
+        self.addCleanup(Gtk.StyleContext.remove_provider_for_screen, screen, provider)
+        window = AiBarWindow.__new__(AiBarWindow)
+        window.launcher_buttons = {}
+        labels = [f"Tool {index + 1}" for index in range(12)]
+        group = window._build_launcher_group({
+            "title": "Tools",
+            "columns": 4,
+            "buttons": [
+                {"label": label, "icon": "utilities-terminal-symbolic",
+                 "command": ["sh"], "target": "terminal"}
+                for label in labels
+            ],
+        })
+        self.addCleanup(group.destroy)
+        group.show_all()
+        flow = group.get_children()[-1]
+        buttons = [child.get_child() for child in flow.get_children()]
+        self.assertEqual([button.get_tooltip_text() for button in buttons], labels)
 
-        self.assertIn("min-height: 48px;", launcher_css)
+        allocation = Gdk.Rectangle()
+        allocation.width = 380
+        allocation.height = flow.get_preferred_height_for_width(380).natural_height
+        flow.size_allocate(allocation)
+        rows = [button.get_allocation().y for button in buttons]
+        self.assertEqual([rows.count(row) for row in sorted(set(rows))], [4, 4, 4])
+        self.assertLessEqual(allocation.height, 130)
+
+        allocation.width = 160
+        allocation.height = flow.get_preferred_height_for_width(160).natural_height
+        flow.size_allocate(allocation)
+        self.assertGreater(len({button.get_allocation().y for button in buttons}), 3)
 
     def test_launcher_buttons_cycle_through_distinct_flat_colors(self):
         window = AiBarWindow.__new__(AiBarWindow)

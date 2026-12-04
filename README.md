@@ -137,6 +137,9 @@ with `config.example.json` and customize:
   clicks cycle through them; right-click an unpinned
   application and choose `Mantieni nella barra` to save it as a launcher, or
   right-click a pinned one to open a new instance or remove it
+- `launcher_groups[].columns`: maximum tool buttons per row. The Tools group
+  uses four columns by default, so twelve tools fit in three compact rows at the
+  default panel width. Buttons wrap into more rows on a narrower panel.
 - `launcher_groups[].buttons[].app_id`: stable application identifier saved
   automatically when an open window is pinned
 - `launcher_groups[].buttons[].target`: where the button opens its content;

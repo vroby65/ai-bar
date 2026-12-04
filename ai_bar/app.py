@@ -1021,7 +1021,13 @@ button.session-button {
 }
 
 button.launcher-button {
-  min-height: 48px;
+  min-height: 34px;
+  padding: 1px 6px;
+  font-size: 11px;
+}
+
+.launcher-flow flowboxchild {
+  padding: 0;
 }
 
 button.window-button.pinned-window,
@@ -2141,12 +2147,14 @@ class AiBarWindow(Gtk.Window):
 
         buttons = list(group.get("buttons", []))
         flow = Gtk.FlowBox()
+        flow.get_style_context().add_class("launcher-flow")
         flow.set_selection_mode(Gtk.SelectionMode.NONE)
         flow.set_column_spacing(6)
-        flow.set_row_spacing(6)
+        flow.set_row_spacing(4)
         flow.set_homogeneous(True)
         flow.set_min_children_per_line(1)
-        flow.set_max_children_per_line(max(1, len(buttons)))
+        max_columns = max(1, len(buttons))
+        flow.set_max_children_per_line(min(group.get("columns", max_columns), max_columns))
 
         for color_index, button_config in enumerate(buttons):
             button = self._build_launcher_button(
@@ -2212,7 +2220,7 @@ class AiBarWindow(Gtk.Window):
         if page_key is not None:
             self.launcher_buttons[page_key] = button
 
-        inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         inner.set_halign(Gtk.Align.CENTER)
         inner.set_valign(Gtk.Align.CENTER)
         inner.set_hexpand(True)
@@ -2225,7 +2233,7 @@ class AiBarWindow(Gtk.Window):
         else:
             image = None
         if image is not None:
-            image.set_pixel_size(24)
+            image.set_pixel_size(18 if show_label else 24)
             inner.pack_start(image, False, False, 0)
             if target == "url" and not icon_name:
                 self._apply_favicon(image, str(button_config.get("url", "")))
