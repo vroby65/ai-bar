@@ -3436,7 +3436,7 @@ class AiBarWindow(Gtk.Window):
         sync_icon = Gtk.Image.new_from_icon_name("drive-harddisk-symbolic", Gtk.IconSize.MENU)
         kill_icon = Gtk.Image.new_from_gicon(
             Gio.FileIcon.new(Gio.File.new_for_path(
-                str(Path(__file__).parent / "icons" / "window-broken-symbolic.svg"))),
+                str(Path(__file__).parent / "icons" / "window-broken-red.svg"))),
             Gtk.IconSize.MENU)
         for image, tooltip, action in (
             (sync_icon, "Scrivi su disco le modifiche pendenti", self._sync_filesystems),

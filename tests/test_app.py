@@ -1249,9 +1249,12 @@ class ClockLayoutTests(unittest.TestCase):
         self.assertEqual(sync_button.get_image().get_icon_name()[0], "drive-harddisk-symbolic")
         icon = kill_button.get_image().get_gicon()[0]
         self.assertIsInstance(icon, Gio.FileIcon)
-        self.assertEqual(icon.get_file().get_basename(), "window-broken-symbolic.svg")
-        loaded = Gtk.IconTheme.get_default().lookup_by_gicon(icon, 16, 0).load_icon()
+        icon_info = Gtk.IconTheme.get_default().lookup_by_gicon(icon, 16, 0)
+        self.assertFalse(icon_info.is_symbolic())
+        loaded = icon_info.load_icon()
         self.assertEqual((loaded.get_width(), loaded.get_height()), (16, 16))
+        pixels = loaded.get_pixels()
+        self.assertIn(b"\xff\x6b\x6b\xff", [pixels[i:i + 4] for i in range(0, len(pixels), 4)])
         sync_button.clicked()
         window._sync_filesystems.assert_called_once_with(sync_button)
         with patch("ai_bar.app.Gio.Subprocess.new") as spawn:
