@@ -1030,6 +1030,11 @@ button.launcher-button {
   padding: 0;
 }
 
+.dense-launcher-flow button.launcher-button {
+  padding-left: 0;
+  padding-right: 0;
+}
+
 button.launcher-button:drop(active) {
   outline: 2px solid #ffea00;
   outline-offset: -3px;
@@ -2145,12 +2150,15 @@ class AiBarWindow(Gtk.Window):
         flow = Gtk.FlowBox()
         flow.get_style_context().add_class("launcher-flow")
         flow.set_selection_mode(Gtk.SelectionMode.NONE)
-        flow.set_column_spacing(6)
         flow.set_row_spacing(4)
         flow.set_homogeneous(True)
         flow.set_min_children_per_line(1)
         max_columns = max(1, len(buttons))
         flow.set_max_children_per_line(min(group.get("columns", max_columns), max_columns))
+        dense = group.get("columns", 0) >= 6
+        flow.set_column_spacing(3 if dense else 6)
+        if dense:
+            flow.get_style_context().add_class("dense-launcher-flow")
         targets = [Gtk.TargetEntry.new(
             f"application/x-ai-bar-tool-{id(flow)}", Gtk.TargetFlags.SAME_APP, 0,
         )]

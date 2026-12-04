@@ -1028,6 +1028,44 @@ class ClockLayoutTests(unittest.TestCase):
         flow.size_allocate(allocation)
         self.assertGreater(len({button.get_allocation().y for button in buttons}), 3)
 
+    def test_six_tools_fit_the_standard_panel_width_with_an_active_button(self):
+        screen = Gdk.Screen.get_default()
+        provider = Gtk.CssProvider()
+        provider.load_from_data(CSS.encode())
+        Gtk.StyleContext.add_provider_for_screen(
+            screen, provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
+        )
+        self.addCleanup(Gtk.StyleContext.remove_provider_for_screen, screen, provider)
+        window = AiBarWindow.__new__(AiBarWindow)
+        window.launcher_buttons = {}
+        labels = (
+            "Menu", "ds-codex", "codex", "terminal", "Za", "Alexia",
+            "Iris", "Hermes", "OpenCode", "Ollama", "Note", "Musica",
+            "Calcolo", "Meteo", "Ricerca", "Preferiti", "Clipboard", "Terminale",
+        )
+        group = window._build_launcher_group({
+            "title": "Tools",
+            "columns": 6,
+            "buttons": [
+                {"label": label, "icon": "utilities-terminal-symbolic",
+                 "command": ["sh"], "target": "terminal"}
+                for label in labels
+            ],
+        })
+        self.addCleanup(group.destroy)
+        group.show_all()
+        flow = group.get_children()[-1]
+        buttons = [child.get_child() for child in flow.get_children()]
+        buttons[labels.index("OpenCode")].get_style_context().add_class("active-launcher")
+        allocation = Gdk.Rectangle()
+        allocation.width = 380
+        allocation.height = flow.get_preferred_height_for_width(380).natural_height
+        flow.size_allocate(allocation)
+        self.assertEqual(len({button.get_allocation().y for button in buttons}), 3)
+        for button in buttons:
+            label = button.get_child().get_children()[-1]
+            self.assertFalse(label.get_layout().is_ellipsized(), label.get_text())
+
     def test_launcher_buttons_cycle_through_distinct_flat_colors(self):
         window = AiBarWindow.__new__(AiBarWindow)
         window.launcher_buttons = {}
