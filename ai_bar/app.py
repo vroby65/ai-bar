@@ -2156,7 +2156,7 @@ class AiBarWindow(Gtk.Window):
         max_columns = max(1, len(buttons))
         flow.set_max_children_per_line(min(group.get("columns", max_columns), max_columns))
         dense = group.get("columns", 0) >= 6
-        flow.set_column_spacing(3 if dense else 6)
+        flow.set_column_spacing(2 if dense else 6)
         if dense:
             flow.get_style_context().add_class("dense-launcher-flow")
         targets = [Gtk.TargetEntry.new(

@@ -1058,7 +1058,8 @@ class ClockLayoutTests(unittest.TestCase):
         buttons = [child.get_child() for child in flow.get_children()]
         buttons[labels.index("OpenCode")].get_style_context().add_class("active-launcher")
         allocation = Gdk.Rectangle()
-        allocation.width = 380
+        # A 400 px panel reserves 20 px of padding and 6 px for the resize handle.
+        allocation.width = 374
         allocation.height = flow.get_preferred_height_for_width(380).natural_height
         flow.size_allocate(allocation)
         self.assertEqual(len({button.get_allocation().y for button in buttons}), 3)
