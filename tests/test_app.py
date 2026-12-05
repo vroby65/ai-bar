@@ -14,9 +14,10 @@ import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 gi.require_version("GdkPixbuf", "2.0")
+gi.require_version("GdkX11", "3.0")
 gi.require_version("Vte", "2.91")
 
-from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, Vte
+from gi.repository import Gdk, GdkPixbuf, GdkX11, Gio, GLib, Gtk, Vte
 
 from ai_bar.app import (
     AiBarWindow,
@@ -3447,6 +3448,47 @@ class DetachTests(unittest.TestCase):
         window.config = {"quick_launchers": []}
         return window
 
+    @unittest.skipUnless(isinstance(Gdk.Display.get_default(), GdkX11.X11Display),
+                         "requires X11")
+    @patch("ai_bar.app.WebKit2")
+    @patch("ai_bar.app.focus_x11_window")
+    def test_tool_buttons_give_the_panel_keyboard_focus(self, focus, _webkit2):
+        window = self._window()
+        Gtk.Window.__init__(window)
+        self.addCleanup(window.destroy)
+        window.set_type_hint(Gdk.WindowTypeHint.DOCK)
+        window._build_terminal = Mock(return_value=Gtk.Entry())
+        window.panel_width = 400
+        notebook = Gtk.Notebook()
+        window.terminal_notebook = notebook
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        window.add(box)
+        terminal, webview = window._build_terminal.return_value, Gtk.Entry()
+        url = "https://example.com"
+        window.embedded[f"url:{url}"] = webview
+        notebook.append_page(webview, Gtk.Label(label="Chat"))
+        tools = (
+            ({"label": "Terminal", "command": ["test-terminal"], "target": "terminal"}, terminal),
+            ({"label": "Chat", "url": url, "target": "url", "icon": "web-browser"}, webview),
+        )
+        buttons = [(window._build_launcher_button(config), page) for config, page in tools]
+        for button, _page in buttons:
+            box.pack_start(button, False, False, 0)
+        box.pack_start(notebook, True, True, 0)
+        window.show_all()
+
+        for button, page in (*buttons, buttons[0]):
+            with self.subTest(tool=button.get_tooltip_text()):
+                focus.reset_mock()
+                button.grab_focus()
+                button.emit("clicked")
+
+                self.assertIs(notebook.get_nth_page(notebook.get_current_page()), page)
+                self.assertIs(window.get_focus(), page)
+                focus.assert_called_once_with(window.get_window().get_xid())
+
+        window._build_terminal.assert_called_once_with(["test-terminal"], width_px=400)
+
     def test_the_first_tab_is_detachable_too(self):
         # Con terminal.command uguale al comando di un bottone, la prima scheda
         # e' anche la sua: escluderla renderebbe quel bottone inspiegabilmente
@@ -3839,6 +3881,7 @@ class DetachTests(unittest.TestCase):
 
         detached.maximize.assert_called_once_with()
         detached.present.assert_called_once()
+        detached.get_child.return_value.grab_focus.assert_called_once_with()
         window.terminal_notebook.set_current_page.assert_not_called()
         window.terminal_notebook.append_page.assert_not_called()
 
@@ -3872,6 +3915,7 @@ class DetachTests(unittest.TestCase):
 
         detached.maximize.assert_called_once_with()
         detached.present.assert_called_once()
+        detached.get_child.return_value.grab_focus.assert_called_once_with()
         window.terminal_notebook.set_current_page.assert_not_called()
 
     def test_a_detached_tool_is_marked_on_its_button(self):

@@ -3147,6 +3147,7 @@ class AiBarWindow(Gtk.Window):
         if detached is not None:
             detached.maximize()
             detached.present()
+            detached.get_child().grab_focus()
             return
 
         terminal = self.terminals.get(key)
@@ -3162,8 +3163,7 @@ class AiBarWindow(Gtk.Window):
         self.terminal = terminal
         terminal.show_all()
         self.terminal_notebook.set_current_page(page)
-        self.present()
-        terminal.grab_focus()
+        self._focus_tool_page(terminal)
 
     def _switch_embedded_window(self, command: str | list[str], label: str | None = None) -> None:
         if self.terminal_notebook is None:
@@ -3337,6 +3337,7 @@ class AiBarWindow(Gtk.Window):
         if detached is not None:
             detached.maximize()
             detached.present()
+            detached.get_child().grab_focus()
             return
 
         widget = self.embedded.get(key)
@@ -3381,8 +3382,7 @@ class AiBarWindow(Gtk.Window):
             page = self.terminal_notebook.page_num(widget)
         widget.show_all()
         self.terminal_notebook.set_current_page(page)
-        self.present()
-        widget.grab_focus()
+        self._focus_tool_page(widget)
 
     def _build_detach_bar(self) -> Gtk.Widget:
         bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
@@ -3627,7 +3627,7 @@ class AiBarWindow(Gtk.Window):
                 self._switch_embedded_window(command, title)
                 return
             page.reload()
-            GLib.idle_add(self._focus_reloaded_page, page)
+            GLib.idle_add(self._focus_tool_page, page)
             return
 
         notebook = self.terminal_notebook
@@ -3653,15 +3653,17 @@ class AiBarWindow(Gtk.Window):
 
         page.destroy()
         self.terminal = replacement
-        GLib.idle_add(self._focus_reloaded_page, replacement)
+        GLib.idle_add(self._focus_tool_page, replacement)
         self._refresh_launcher_states(replacement)
 
-    def _focus_reloaded_page(self, page: Gtk.Widget) -> bool:
+    def _focus_tool_page(self, page: Gtk.Widget) -> bool:
         if page.get_mapped():
             toplevel = page.get_toplevel()
-            toplevel.present()
+            timestamp = Gtk.get_current_event_time()
+            toplevel.present_with_time(timestamp)
             gdk_window = toplevel.get_window()
-            gdk_window.focus(Gdk.CURRENT_TIME)
+            gdk_window.focus(timestamp)
+            # A DOCK can stay active in GTK while another window owns the keyboard.
             if hasattr(gdk_window, "get_xid"):
                 focus_x11_window(gdk_window.get_xid())
             page.grab_focus()
