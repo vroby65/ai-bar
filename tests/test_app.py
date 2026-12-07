@@ -2604,6 +2604,40 @@ class ClockLayoutTests(unittest.TestCase):
         socket.add_id.assert_called_once_with(20)
         self.assertEqual(window.embedded_window_xids["window:chatgpt"], 20)
 
+    def test_deep_link_is_delivered_and_existing_application_window_is_embedded(self):
+        window = AiBarWindow.__new__(AiBarWindow)
+        existing = Mock()
+        existing.get_xid.return_value = 20
+        existing.get_class_group_name.return_value = "Chatgpt"
+        cmd = ["/usr/bin/chatgpt", "https://example.test/dots?id=example"]
+        existing.is_skip_tasklist.return_value = False
+        window.wnck_screen = Mock()
+        window.wnck_screen.get_windows_stacked.return_value = [existing]
+        window.own_xid = 99
+        window.terminals = {}
+        window.embedded = {}
+        window.embedded_window_xids = {}
+        window.detached = {}
+        window.terminal_notebook = Mock()
+        window.terminal_notebook.append_page.return_value = 1
+        window.present = Mock()
+        socket = Mock()
+
+        with (
+            patch("ai_bar.app.EmbeddedSocket", return_value=socket),
+            patch("ai_bar.app.subprocess.Popen") as launch,
+            patch("ai_bar.app.GLib.timeout_add") as timeout_add,
+            patch("ai_bar.app.release_x11_window", return_value=True),
+        ):
+            window._switch_embedded_window(cmd, "Betty", app_id="Chatgpt")
+            realize = socket.connect.call_args.args
+            realize[1](socket, *realize[2:])
+            timeout_add.call_args.args[1]()
+
+        launch.assert_called_once_with(cmd, start_new_session=True)
+        socket.add_id.assert_called_once_with(20)
+        self.assertEqual(window.embedded_window_xids["window:" + command_to_shell_line(cmd)], 20)
+
     def test_window_manager_releases_window_before_it_is_embedded(self):
         window = AiBarWindow.__new__(AiBarWindow)
         socket = Mock()
@@ -2687,6 +2721,33 @@ class ClockLayoutTests(unittest.TestCase):
         display.sync()
         self.assertEqual(client.query_tree().parent.id, root.id)
         self.assertEqual(client.get_attributes().map_state, X.IsViewable)
+
+    def test_app_id_rejects_an_unrelated_window_opened_at_the_same_time(self):
+        window = AiBarWindow.__new__(AiBarWindow)
+        socket = Mock()
+        socket.launcher_app_id = "Chatgpt"
+        key = "window:betty"
+        wrong_window, native_window = Mock(), Mock()
+        wrong_window.get_xid.return_value = 10
+        wrong_window.get_class_group_name.return_value = "Something else"
+        native_window.get_xid.return_value = 20
+        native_window.get_class_group_name.return_value = "Chatgpt"
+        wrong_window.is_skip_tasklist.return_value = native_window.is_skip_tasklist.return_value = False
+        window.wnck_screen = Mock()
+        window.wnck_screen.get_windows_stacked.return_value = [wrong_window, native_window]
+        window.own_xid = 99
+        window.terminals = {}
+        window.embedded = {key: socket}
+        window.embedded_window_xids = {}
+        with (
+            patch("ai_bar.app.GLib.timeout_add") as timeout_add,
+            patch("ai_bar.app.release_x11_window", return_value=True) as release,
+        ):
+            window._embed_launched_window(socket, set())
+            timeout_add.call_args.args[1]()
+
+        release.assert_called_once_with(20)
+        socket.add_id.assert_called_once_with(20)
 
     def test_destroyed_socket_stops_waiting_for_window_release(self):
         window = AiBarWindow.__new__(AiBarWindow)

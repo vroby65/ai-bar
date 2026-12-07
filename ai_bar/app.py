@@ -2242,11 +2242,13 @@ class AiBarWindow(Gtk.Window):
                 ),
             )
         elif target == "window":
+            options = {"app_id": button_config["app_id"]} if button_config.get("app_id") else {}
             button.connect(
                 "clicked",
                 lambda _button: self._switch_embedded_window(
                     button_config["command"],
                     str(button_config.get("label", "")),
+                    **options,
                 ),
             )
         elif target == "url":
@@ -3165,7 +3167,9 @@ class AiBarWindow(Gtk.Window):
         self.terminal_notebook.set_current_page(page)
         self._focus_tool_page(terminal)
 
-    def _switch_embedded_window(self, command: str | list[str], label: str | None = None) -> None:
+    def _switch_embedded_window(
+        self, command: str | list[str], label: str | None = None, *, app_id: str | None = None
+    ) -> None:
         if self.terminal_notebook is None:
             self._show_error("Terminale non disponibile.")
             return
@@ -3203,8 +3207,8 @@ class AiBarWindow(Gtk.Window):
             except ValueError:
                 args = []
             matches = []
-            if len(args) == 1:
-                app_name = os.path.basename(args[0]).casefold()
+            if app_id or len(args) == 1:
+                app_name = (app_id or os.path.basename(args[0])).casefold()
                 for window in windows:
                     name = window.get_class_group_name()
                     if (isinstance(name, str) and name.casefold() == app_name
@@ -3212,7 +3216,9 @@ class AiBarWindow(Gtk.Window):
                             and int(window.get_xid()) not in self.embedded_window_xids.values()):
                         matches.append(int(window.get_xid()))
             existing_xid = matches[0] if len(matches) == 1 else None
-            if existing_xid is None:
+            # A single-instance application can receive a link in its existing
+            # window. Deliver the link even if there is no new XID to wait for.
+            if existing_xid is None or (app_id and len(args) > 1):
                 try:
                     if isinstance(command, str):
                         subprocess.Popen(command, shell=True, start_new_session=True)
@@ -3222,6 +3228,7 @@ class AiBarWindow(Gtk.Window):
                     self._show_error(f"Comando non avviato: {command}\n{exc}")
                     return
             socket = self._build_embedded_socket(key)
+            socket.launcher_app_id = app_id
             socket.connect("realize", self._embed_launched_window, existing_xids, existing_xid)
             widget = socket
             self.embedded[key] = socket
@@ -3280,6 +3287,8 @@ class AiBarWindow(Gtk.Window):
             return
         attempts_remaining = EMBED_POLL_ATTEMPTS
         pending_xid = existing_xid
+        app_id = getattr(socket, "launcher_app_id", None)
+        app_name = app_id.casefold() if isinstance(app_id, str) else None
 
         def embed_when_ready() -> bool:
             nonlocal attempts_remaining, pending_xid
@@ -3297,6 +3306,9 @@ class AiBarWindow(Gtk.Window):
                             and xid not in existing_xids
                             and xid not in self.embedded_window_xids.values()
                             and not window.is_skip_tasklist()
+                            and (app_name is None or (
+                                (window.get_class_group_name() or "").casefold() == app_name
+                            ))
                         ):
                             pending_xid = xid
                             break
@@ -3623,8 +3635,10 @@ class AiBarWindow(Gtk.Window):
                     return
                 title = notebook.get_tab_label_text(page) or "Scheda"
                 command = key.removeprefix("window:")
+                app_id = getattr(page, "launcher_app_id", None)
+                options = {"app_id": app_id} if app_id else {}
                 page.destroy()
-                self._switch_embedded_window(command, title)
+                self._switch_embedded_window(command, title, **options)
                 return
             page.reload()
             GLib.idle_add(self._focus_tool_page, page)

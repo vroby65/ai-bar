@@ -144,7 +144,8 @@ with `config.example.json` and customize:
   Drag a tool onto another button in its group to move it to that position.
   AI-bar saves the new order in the current configuration.
 - `launcher_groups[].buttons[].app_id`: stable application identifier saved
-  automatically when an open window is pinned
+  automatically when an open window is pinned; for a `window` tool, an explicit ID
+  matches the X11 window class and lets a link open in an already running app.
 - `launcher_groups[].buttons[].target`: where the button opens its content;
   omit it to launch an external application, or set one of these values for
   tools in the panel:
