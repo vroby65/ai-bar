@@ -2947,9 +2947,9 @@ class ClockLayoutTests(unittest.TestCase):
         self.assertEqual(palette[12].to_string(), "rgb(165,214,255)")
 
     def test_panel_x_for_state_slides_off_screen(self):
-        self.assertEqual(panel_x_for_state("left", 0, 1920, 400, False), 10)
+        self.assertEqual(panel_x_for_state("left", 0, 1920, 400, False), 5)
         self.assertEqual(panel_x_for_state("left", 0, 1920, 400, True), -400)
-        self.assertEqual(panel_x_for_state("right", 1920, 1080, 400, False), 2590)
+        self.assertEqual(panel_x_for_state("right", 1920, 1080, 400, False), 2595)
         self.assertEqual(panel_x_for_state("right", 0, 1920, 400, True), 1920)
 
     def test_clean_window_title_collapses_whitespace(self):
@@ -3162,8 +3162,8 @@ class ClockLayoutTests(unittest.TestCase):
 
         window._apply_panel_geometry()
 
-        window.resize.assert_called_once_with(300, 1383)
-        window.move.assert_called_once_with(10, 250)
+        window.resize.assert_called_once_with(300, 1393)
+        window.move.assert_called_once_with(5, 245)
 
     def test_right_panel_is_inset_from_the_monitor_edge(self):
         # The horizontal placement must keep using the monitor geometry: the
@@ -3173,7 +3173,7 @@ class ClockLayoutTests(unittest.TestCase):
 
         window._apply_panel_geometry()
 
-        window.move.assert_called_once_with(2250, 250)
+        window.move.assert_called_once_with(2255, 245)
 
     def test_panel_width_leaves_room_for_both_margins(self):
         window = self._panel_window("left")
@@ -3181,18 +3181,18 @@ class ClockLayoutTests(unittest.TestCase):
 
         window._apply_panel_geometry()
 
-        window.resize.assert_called_once_with(2540, 1383)
+        window.resize.assert_called_once_with(2550, 1393)
 
     def test_show_animation_arrives_at_the_same_inset_as_initial_placement(self):
         window = self._panel_window("left")
-        window.get_position = Mock(side_effect=[(-90, 250), (8, 250)])
+        window.get_position = Mock(side_effect=[(-90, 245), (3, 245)])
         window._apply_strut = Mock()
 
         with patch("ai_bar.app.GLib.idle_add"):
             self.assertTrue(window._animate_panel_to(window._target_panel_x()))
             self.assertFalse(window._animate_panel_to(window._target_panel_x()))
 
-        self.assertEqual(window.move.call_args_list, [call(-57, 250), call(10, 250)])
+        self.assertEqual(window.move.call_args_list, [call(-59, 245), call(5, 245)])
         window._apply_strut.assert_called_once()
 
     def test_panel_content_scrolls_instead_of_growing_past_the_screen(self):
@@ -3229,19 +3229,19 @@ class ClockLayoutTests(unittest.TestCase):
         # monitor, 37 reserved, so the panel gets 1403 and must not cover them.
         workarea = SimpleNamespace(x=0, y=240, width=2560, height=1403)
 
-        self.assertEqual(panel_vertical_span(workarea, "screen"), (250, 1383))
+        self.assertEqual(panel_vertical_span(workarea, "screen"), (245, 1393))
 
     def test_panel_span_honours_an_explicit_height(self):
         workarea = SimpleNamespace(x=0, y=240, width=2560, height=1403)
 
-        self.assertEqual(panel_vertical_span(workarea, 900), (250, 900))
-        self.assertEqual(panel_vertical_span(workarea, "900"), (250, 900))
-        self.assertEqual(panel_vertical_span(workarea, 1440), (250, 1383))
+        self.assertEqual(panel_vertical_span(workarea, 900), (245, 900))
+        self.assertEqual(panel_vertical_span(workarea, "900"), (245, 900))
+        self.assertEqual(panel_vertical_span(workarea, 1440), (245, 1393))
 
     def test_panel_span_is_inset_on_a_bare_monitor(self):
         monitor = SimpleNamespace(x=0, y=0, width=1920, height=1080)
 
-        self.assertEqual(panel_vertical_span(monitor, "screen"), (10, 1060))
+        self.assertEqual(panel_vertical_span(monitor, "screen"), (5, 1070))
 
     def _display(self, *monitors):
         return SimpleNamespace(
@@ -3298,7 +3298,7 @@ class ClockLayoutTests(unittest.TestCase):
 
         window._clear_strut.assert_not_called()
         window._set_strut_values.assert_called_once_with(
-            [0, 420, 0, 0, 0, 0, 0, 1919, 0, 0, 0, 0]
+            [0, 410, 0, 0, 0, 0, 0, 1919, 0, 0, 0, 0]
         )
 
     @patch.dict(os.environ, {"XDG_SESSION_TYPE": "wayland"})

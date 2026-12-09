@@ -13,7 +13,7 @@ mute opens the dictation panel.
 The default theme uses a flat graphite surface with solid accent colors for the
 main controls. Launcher and window buttons cycle through the accent palette,
 while page actions, quick launchers, and tray icons remain transparent.
-The panel floats 10 px from the side of its monitor, with at least 10 px of
+The panel floats 5 px from the side of its monitor, with at least 5 px of
 clearance above and below. Its corners are rounded when a compositor is active.
 
 ## Installation
