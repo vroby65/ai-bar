@@ -70,6 +70,7 @@ CLOCK_VERTICAL_SPACING = 2
 CLOCK_HORIZONTAL_SPACING = 8
 WINDOW_LIST_REFRESH_SECONDS = 2
 WINDOW_ICON_SIZE = 20
+PANEL_MARGIN = 10
 PANEL_ANIMATION_INTERVAL_MS = 16
 PANEL_ANIMATION_MIN_STEP = 18
 VOLUME_UPDATE_DELAY_MS = 120
@@ -105,16 +106,17 @@ TERMINAL_PALETTE = (
 )
 def panel_x_for_state(side: str, screen_x: int, screen_width: int, panel_width: int, hidden: bool) -> int:
     if side == "right":
-        return screen_x + screen_width if hidden else screen_x + screen_width - panel_width
-    return screen_x - panel_width if hidden else screen_x
+        return screen_x + screen_width if hidden else screen_x + screen_width - panel_width - PANEL_MARGIN
+    return screen_x - panel_width if hidden else screen_x + PANEL_MARGIN
 
 
 def panel_vertical_span(workarea: Any, height_config: Any) -> tuple[int, int]:
     # Top edge and height come from the work area rather than the raw monitor
     # geometry, so the panel stops short of docks and panels that already
     # reserved space for themselves instead of covering them.
-    height = workarea.height if height_config == "screen" else int(height_config)
-    return workarea.y, height
+    available_height = max(1, workarea.height - 2 * PANEL_MARGIN)
+    height = available_height if height_config == "screen" else min(int(height_config), available_height)
+    return workarea.y + PANEL_MARGIN, height
 
 
 def panel_animation_step(distance: int) -> int:
@@ -920,6 +922,10 @@ CSS = """
   color: #f2f2ee;
 }
 
+#ai-bar.composited {
+  border-radius: 14px;
+}
+
 .clock-time {
   font-size: 30px;
   font-weight: 700;
@@ -1258,6 +1264,10 @@ class AiBarWindow(Gtk.Window):
 
         panel = self.config["panel"]
         self.set_name("ai-bar")
+        visual = self.get_screen().get_rgba_visual()
+        if visual is not None:
+            self.set_visual(visual)
+        self.do_composited_changed()
         self.set_decorated(bool(panel.get("decorated", False)))
         self.set_keep_above(bool(panel.get("keep_above", True)))
         self.set_skip_taskbar_hint(True)
@@ -1275,6 +1285,14 @@ class AiBarWindow(Gtk.Window):
         self.show_all()
         self._start_ssh_tray()
         self._update_status_items()
+
+    def do_composited_changed(self) -> None:
+        screen = self.get_screen()
+        style = self.get_style_context()
+        if screen.is_composited() and screen.get_rgba_visual() is not None:
+            style.add_class("composited")
+        else:
+            style.remove_class("composited")
 
     def _start_ssh_tray(self) -> None:
         if not isinstance(self.get_display(), GdkX11.X11Display) or find_spec("sshserver") is None:
@@ -2406,6 +2424,8 @@ class AiBarWindow(Gtk.Window):
         handle = Gtk.EventBox()
         handle.get_style_context().add_class("resize-handle")
         handle.set_size_request(6, -1)
+        handle.set_margin_top(14)
+        handle.set_margin_bottom(14)
         handle.add_events(
             Gdk.EventMask.BUTTON_PRESS_MASK
             | Gdk.EventMask.BUTTON_RELEASE_MASK
@@ -3934,7 +3954,7 @@ class AiBarWindow(Gtk.Window):
     def _apply_panel_geometry(self) -> None:
         panel = self.config["panel"]
         geometry = self._monitor_geometry()
-        self.panel_width = min(self.panel_width, geometry.width)
+        self.panel_width = min(self.panel_width, max(1, geometry.width - 2 * PANEL_MARGIN))
         width = self.panel_width
         y, height = panel_vertical_span(
             self._monitor_workarea(),
@@ -3948,8 +3968,7 @@ class AiBarWindow(Gtk.Window):
         self.move(x, y)
 
     def _set_panel_width(self, width: int) -> None:
-        geometry = self._monitor_geometry()
-        self.panel_width = max(120, min(int(width), geometry.width))
+        self.panel_width = max(120, int(width))
         self._apply_panel_geometry()
         self._apply_strut()
 
@@ -3979,10 +3998,10 @@ class AiBarWindow(Gtk.Window):
 
     def _animate_panel_to(self, target_x: int) -> bool:
         current_x, _current_y = self.get_position()
-        geometry = self._monitor_workarea()
+        y = self._monitor_workarea().y + PANEL_MARGIN
         distance = target_x - current_x
         if abs(distance) <= 3:
-            self.move(target_x, geometry.y)
+            self.move(target_x, y)
             self.panel_animation_id = None
             if not self.panel_hidden:
                 self._apply_strut()
@@ -3990,7 +4009,7 @@ class AiBarWindow(Gtk.Window):
             return False
 
         step = panel_animation_step(distance)
-        self.move(current_x + (step if distance > 0 else -step), geometry.y)
+        self.move(current_x + (step if distance > 0 else -step), y)
         return True
 
     def _monitor_geometry(self) -> Gdk.Rectangle:
@@ -4122,7 +4141,7 @@ class AiBarWindow(Gtk.Window):
         start_y = geometry.y
         end_y = geometry.y + geometry.height - 1
         side = self.config["panel"].get("side", "left")
-        width = self.panel_width
+        width = self.panel_width + 2 * PANEL_MARGIN
         if side == "left" and screen_start is not None and geometry.x > screen_start:
             self._clear_strut()
             return

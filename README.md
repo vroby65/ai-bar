@@ -13,6 +13,8 @@ mute opens the dictation panel.
 The default theme uses a flat graphite surface with solid accent colors for the
 main controls. Launcher and window buttons cycle through the accent palette,
 while page actions, quick launchers, and tray icons remain transparent.
+The panel floats 10 px from the side of its monitor, with at least 10 px of
+clearance above and below. Its corners are rounded when a compositor is active.
 
 ## Installation
 
@@ -39,8 +41,8 @@ Run the script as a regular user, without `sudo`: it requests elevated privilege
 - installs the `AI Bar Openbox` session for the login manager
 - fixes MintUpdate's tray reopening on affected versions, when MintUpdate is installed
 
-Picom starts automatically with Openbox on the next login. Maximized and
-fullscreen windows, panels, and menus remain square. The installer writes
+Picom starts automatically with Openbox on the next login. Its corner rules
+exclude maximized and fullscreen windows, docks, and menus. The installer writes
 `$XDG_CONFIG_HOME/picom.conf`, `picom/csd-border.glsl`, and
 `autostart/picom.desktop` (under `~/.config` by default), adapting the shader path
 to the installing user. Existing files are preserved as `*.ai-bar.bak` before
@@ -120,7 +122,7 @@ with `config.example.json` and customize:
 
 - `panel.side`: `left` or `right`
 - `panel.width`: panel width, default `400`
-- `panel.height`: `screen` uses the selected monitor's work area; if the panel content is taller, it scrolls vertically instead of extending past the screen
+- `panel.height`: `screen` fills the selected monitor's work area inside the floating margins. A custom height is limited to the same space. Taller content scrolls vertically.
 - `panel.resizable`: enables dragging the side edge to change the width
 - `panel.monitor`: which monitor holds the panel, by index or connector name such as `DP-1`; unset uses the primary one
 - `panel.launch_monitor`: where windows started from the panel should appear, by index or connector name, or `auto` for the primary monitor; unset leaves placement to the window manager
