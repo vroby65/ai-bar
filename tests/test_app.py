@@ -1306,12 +1306,12 @@ class ClockLayoutTests(unittest.TestCase):
         area = SimpleNamespace(x=400, y=0, width=800, height=600)
 
         self.assertEqual(
-            spiral_rectangles(area, 4),
+            spiral_rectangles(area, area, 4),
             [
-                (400, 0, 400, 600),
-                (800, 0, 400, 300),
-                (1000, 300, 200, 300),
-                (800, 300, 200, 300),
+                (405, 5, 392, 590),
+                (802, 5, 393, 292),
+                (1001, 302, 194, 293),
+                (802, 302, 194, 293),
             ],
         )
 
@@ -1319,21 +1319,24 @@ class ClockLayoutTests(unittest.TestCase):
         area = SimpleNamespace(x=400, y=0, width=600, height=800)
 
         self.assertEqual(
-            spiral_rectangles(area, 4),
+            spiral_rectangles(area, area, 4),
             [
-                (400, 0, 600, 400),
-                (700, 400, 300, 400),
-                (400, 600, 300, 200),
-                (400, 400, 300, 200),
+                (405, 5, 590, 392),
+                (703, 402, 292, 393),
+                (405, 601, 293, 194),
+                (405, 402, 293, 194),
             ],
         )
 
     def test_spiral_tiling_moves_only_normal_windows_on_the_panel_monitor(self):
         class Window:
-            def __init__(self, xid, geometry, *, minimized=False):
+            def __init__(self, xid, geometry, *, minimized=False, state=0):
                 self.xid = xid
                 self.geometry = geometry
                 self.minimized = minimized
+                self.state = state
+                self.connect = Mock(return_value=12)
+                self.disconnect = Mock()
                 self.unmaximize = Mock()
                 self.set_geometry = Mock()
 
@@ -1358,8 +1361,11 @@ class ClockLayoutTests(unittest.TestCase):
             def get_geometry(self):
                 return self.geometry
 
+            def get_state(self):
+                return self.state
+
         left = Window(10, (500, 100, 400, 400))
-        topmost = Window(20, (900, 100, 400, 400))
+        topmost = Window(20, (900, 100, 400, 400), state=3)
         minimized = Window(30, (600, 100, 400, 400), minimized=True)
         other_monitor = Window(40, (2100, 100, 400, 400))
         screen = Mock()
@@ -1377,15 +1383,26 @@ class ClockLayoutTests(unittest.TestCase):
         )
         wnck = SimpleNamespace(
             WindowType=SimpleNamespace(NORMAL="normal"),
-            WindowGravity=SimpleNamespace(CURRENT=0),
+            WindowGravity=SimpleNamespace(STATIC=10),
             WindowMoveResizeMask=SimpleNamespace(X=1, Y=2, WIDTH=4, HEIGHT=8),
+            WindowState=SimpleNamespace(MAXIMIZED_HORIZONTALLY=1, MAXIMIZED_VERTICALLY=2),
         )
 
-        with patch("ai_bar.app.Wnck", wnck):
+        with patch("ai_bar.app.Wnck", wnck), patch("ai_bar.app.GLib.timeout_add") as timeout_add:
             window._tile_windows_spiral()
+            topmost.unmaximize.assert_called_once()
+            topmost.set_geometry.assert_not_called()
+            signal, on_state_changed = topmost.connect.call_args.args
+            self.assertEqual(signal, "state-changed")
+            on_state_changed(topmost, 1, 2)
+            timeout_add.assert_not_called()
+            on_state_changed(topmost, 2, 0)
 
-        topmost.set_geometry.assert_called_once_with(0, 15, 400, 0, 760, 1080)
-        left.set_geometry.assert_called_once_with(0, 15, 1160, 0, 760, 1080)
+        topmost.disconnect.assert_called_once_with(12)
+        timeout_add.assert_called_once_with(
+            50, topmost.set_geometry, 10, 15, 400, 5, 755, 1070, priority=GLib.PRIORITY_LOW,
+        )
+        left.set_geometry.assert_called_once_with(10, 15, 1160, 5, 755, 1070)
         minimized.set_geometry.assert_not_called()
         other_monitor.set_geometry.assert_not_called()
 
@@ -1418,6 +1435,9 @@ class ClockLayoutTests(unittest.TestCase):
             def get_geometry(self):
                 return self.geometry
 
+            def get_state(self):
+                return 0
+
         left = Window(10, (500, 100, 400, 400))
         focused = Window(20, (2200, 100, 400, 400))
         right = Window(30, (2600, 100, 400, 400))
@@ -1427,7 +1447,7 @@ class ClockLayoutTests(unittest.TestCase):
         screen.get_windows_stacked.return_value = [left, focused, right]
         right_monitor = SimpleNamespace(
             get_geometry=lambda: SimpleNamespace(x=1920, y=0, width=1080, height=1080),
-            get_workarea=lambda: SimpleNamespace(x=1920, y=0, width=1080, height=1080)
+            get_workarea=lambda: SimpleNamespace(x=1925, y=5, width=1070, height=1070)
         )
         display = SimpleNamespace(get_monitor_at_point=Mock(return_value=right_monitor))
         window = AiBarWindow.__new__(AiBarWindow)
@@ -1441,8 +1461,9 @@ class ClockLayoutTests(unittest.TestCase):
         )
         wnck = SimpleNamespace(
             WindowType=SimpleNamespace(NORMAL="normal"),
-            WindowGravity=SimpleNamespace(CURRENT=0),
+            WindowGravity=SimpleNamespace(STATIC=10),
             WindowMoveResizeMask=SimpleNamespace(X=1, Y=2, WIDTH=4, HEIGHT=8),
+            WindowState=SimpleNamespace(MAXIMIZED_HORIZONTALLY=1, MAXIMIZED_VERTICALLY=2),
         )
 
         with patch("ai_bar.app.Wnck", wnck), patch(
@@ -1451,8 +1472,8 @@ class ClockLayoutTests(unittest.TestCase):
             window._tile_windows_spiral()
 
         display.get_monitor_at_point.assert_called_once_with(2400, 300)
-        right.set_geometry.assert_called_once_with(0, 15, 1920, 0, 540, 1080)
-        focused.set_geometry.assert_called_once_with(0, 15, 2460, 0, 540, 1080)
+        right.set_geometry.assert_called_once_with(10, 15, 1925, 5, 532, 1070)
+        focused.set_geometry.assert_called_once_with(10, 15, 2462, 5, 533, 1070)
         left.set_geometry.assert_not_called()
 
     def test_configuration_assistant_command_uses_active_config(self):
@@ -3183,6 +3204,16 @@ class ClockLayoutTests(unittest.TestCase):
 
         window.resize.assert_called_once_with(2550, 1393)
 
+    def test_panel_uses_the_margins_already_reserved_by_openbox(self):
+        window = self._panel_window("left")
+        window._monitor_workarea = lambda: SimpleNamespace(
+            x=5, y=245, width=2550, height=1430)
+
+        window._apply_panel_geometry()
+
+        window.resize.assert_called_once_with(300, 1430)
+        window.move.assert_called_once_with(5, 245)
+
     def test_show_animation_arrives_at_the_same_inset_as_initial_placement(self):
         window = self._panel_window("left")
         window.get_position = Mock(side_effect=[(-90, 245), (3, 245)])
@@ -3228,20 +3259,21 @@ class ClockLayoutTests(unittest.TestCase):
         # A desktop panel at the bottom shrinks the work area: 1440 pixels of
         # monitor, 37 reserved, so the panel gets 1403 and must not cover them.
         workarea = SimpleNamespace(x=0, y=240, width=2560, height=1403)
+        monitor = SimpleNamespace(x=0, y=240, width=2560, height=1440)
 
-        self.assertEqual(panel_vertical_span(workarea, "screen"), (245, 1393))
+        self.assertEqual(panel_vertical_span(workarea, monitor, "screen"), (245, 1393))
 
     def test_panel_span_honours_an_explicit_height(self):
         workarea = SimpleNamespace(x=0, y=240, width=2560, height=1403)
 
-        self.assertEqual(panel_vertical_span(workarea, 900), (245, 900))
-        self.assertEqual(panel_vertical_span(workarea, "900"), (245, 900))
-        self.assertEqual(panel_vertical_span(workarea, 1440), (245, 1393))
+        self.assertEqual(panel_vertical_span(workarea, workarea, 900), (245, 900))
+        self.assertEqual(panel_vertical_span(workarea, workarea, "900"), (245, 900))
+        self.assertEqual(panel_vertical_span(workarea, workarea, 1440), (245, 1393))
 
     def test_panel_span_is_inset_on_a_bare_monitor(self):
         monitor = SimpleNamespace(x=0, y=0, width=1920, height=1080)
 
-        self.assertEqual(panel_vertical_span(monitor, "screen"), (5, 1070))
+        self.assertEqual(panel_vertical_span(monitor, monitor, "screen"), (5, 1070))
 
     def _display(self, *monitors):
         return SimpleNamespace(

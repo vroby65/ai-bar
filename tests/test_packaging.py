@@ -127,6 +127,8 @@ class PackagingTests(unittest.TestCase):
         installer = (ROOT / "install.sh").read_text(encoding="utf-8")
         self.assertIn("    picom\n", installer)
         self.assertIn('python3 "$PROJECT_DIR/scripts/install-picom.py"', installer)
+        for edge in ("top", "bottom", "left", "right"):
+            self.assertIn(f"<{edge}>5</{edge}>", installer)
         theme = (ROOT / "packaging/themes/Aura Midnight/openbox-3/themerc").read_text()
         self.assertIn("border.width: 2\n", theme)
         self.assertIn("window.active.border.color: #b0b0b0", theme)
@@ -145,8 +147,9 @@ class PackagingTests(unittest.TestCase):
             contents = config.read_text()
             self.assertIn('backend = "glx";', contents)
             self.assertIn("corner-radius = 14;", contents)
-            for state in ("MAXIMIZED_VERT", "MAXIMIZED_HORZ", "FULLSCREEN"):
-                self.assertIn("_NET_WM_STATE_" + state, contents)
+            for state in ("MAXIMIZED_VERT", "MAXIMIZED_HORZ"):
+                self.assertNotIn("_NET_WM_STATE_" + state, contents)
+            self.assertIn("_NET_WM_STATE_FULLSCREEN", contents)
             shader = config_home / "picom/csd-border.glsl"
             self.assertEqual(shader.read_bytes(), (ROOT / "packaging/picom/csd-border.glsl").read_bytes())
             self.assertIn(json.dumps(str(shader))[1:-1], contents)

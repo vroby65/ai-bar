@@ -73,6 +73,7 @@ WINDOW_ICON_SIZE = 20
 PANEL_MARGIN = 5
 PANEL_ANIMATION_INTERVAL_MS = 16
 PANEL_ANIMATION_MIN_STEP = 18
+TILE_FRAME_SETTLE_MS = 50
 VOLUME_UPDATE_DELAY_MS = 120
 LAUNCH_MAXIMIZE_INTERVAL_MS = 100
 LAUNCH_MAXIMIZE_ATTEMPTS = 50
@@ -110,13 +111,18 @@ def panel_x_for_state(side: str, screen_x: int, screen_width: int, panel_width: 
     return screen_x - panel_width if hidden else screen_x + PANEL_MARGIN
 
 
-def panel_vertical_span(workarea: Any, height_config: Any) -> tuple[int, int]:
-    # Top edge and height come from the work area rather than the raw monitor
-    # geometry, so the panel stops short of docks and panels that already
-    # reserved space for themselves instead of covering them.
-    available_height = max(1, workarea.height - 2 * PANEL_MARGIN)
+def panel_vertical_span(workarea: Any, monitor: Any, height_config: Any) -> tuple[int, int]:
+    # Openbox's desktop margins already provide clearance at the monitor edge.
+    # Leave an additional gap when the work area ends at another dock.
+    top = workarea.y
+    bottom = workarea.y + workarea.height
+    if top != monitor.y + PANEL_MARGIN:
+        top += PANEL_MARGIN
+    if bottom != monitor.y + monitor.height - PANEL_MARGIN:
+        bottom -= PANEL_MARGIN
+    available_height = max(1, bottom - top)
     height = available_height if height_config == "screen" else min(int(height_config), available_height)
-    return workarea.y + PANEL_MARGIN, height
+    return top, height
 
 
 def panel_animation_step(distance: int) -> int:
@@ -392,30 +398,35 @@ def centered_position(area: Any, width: int, height: int) -> tuple[int, int]:
     return x, y
 
 
-def spiral_rectangles(area: Any, count: int) -> list[tuple[int, int, int, int]]:
+def spiral_rectangles(area: Any, monitor: Any, count: int) -> list[tuple[int, int, int, int]]:
     rectangles = []
-    x, y, width, height = area.x, area.y, area.width, area.height
+    x = max(area.x, monitor.x + PANEL_MARGIN)
+    y = max(area.y, monitor.y + PANEL_MARGIN)
+    width = min(area.x + area.width, monitor.x + monitor.width - PANEL_MARGIN) - x
+    height = min(area.y + area.height, monitor.y + monitor.height - PANEL_MARGIN) - y
     start_direction = 1 if width < height else 0
     for index in range(max(0, count - 1)):
         direction = (start_direction + index) % 4
+        horizontal_gap = min(PANEL_MARGIN, max(0, width - 2))
+        vertical_gap = min(PANEL_MARGIN, max(0, height - 2))
         if direction == 0:
-            split = width // 2
+            split = (width - horizontal_gap) // 2
             rectangles.append((x, y, split, height))
-            x += split
-            width -= split
+            x += split + horizontal_gap
+            width -= split + horizontal_gap
         elif direction == 1:
-            split = height // 2
+            split = (height - vertical_gap) // 2
             rectangles.append((x, y, width, split))
-            y += split
-            height -= split
+            y += split + vertical_gap
+            height -= split + vertical_gap
         elif direction == 2:
-            split = width // 2
+            split = (width - horizontal_gap) // 2
             rectangles.append((x + width - split, y, split, height))
-            width -= split
+            width -= split + horizontal_gap
         else:
-            split = height // 2
+            split = (height - vertical_gap) // 2
             rectangles.append((x, y + height - split, width, split))
-            height -= split
+            height -= split + vertical_gap
     if count > 0:
         rectangles.append((x, y, width, height))
     return rectangles
@@ -3013,16 +3024,30 @@ class AiBarWindow(Gtk.Window):
                 | Wnck.WindowMoveResizeMask.HEIGHT
             )
             for window, rectangle in zip(
-                windows, spiral_rectangles(workarea, len(windows))
+                windows, spiral_rectangles(workarea, monitor, len(windows))
             ):
-                window.unmaximize()
-                window.set_geometry(
-                    Wnck.WindowGravity.CURRENT,
-                    mask,
-                    *rectangle,
-                )
+                self._place_spiral_window(window, mask, rectangle)
         except Exception as exc:
             print(f"ai-bar: finestre non affiancate: {exc}", file=sys.stderr)
+
+    def _place_spiral_window(self, window: Any, mask: Any, rectangle: tuple[int, int, int, int]) -> None:
+        maximized = Wnck.WindowState.MAXIMIZED_HORIZONTALLY | Wnck.WindowState.MAXIMIZED_VERTICALLY
+        if not window.get_state() & maximized:
+            window.set_geometry(Wnck.WindowGravity.STATIC, mask, *rectangle)
+            return
+
+        # Wnck uses the current frame extents to translate the requested size.
+        # Wait until Openbox has restored the frame before placing the window.
+        def place_after_unmaximize(window: Any, _changed: Any, state: Any) -> None:
+            if not state & maximized:
+                window.disconnect(handler)
+                GLib.timeout_add(
+                    TILE_FRAME_SETTLE_MS, window.set_geometry,
+                    Wnck.WindowGravity.STATIC, mask, *rectangle, priority=GLib.PRIORITY_LOW,
+                )
+
+        handler = window.connect("state-changed", place_after_unmaximize)
+        window.unmaximize()
 
     def _launch(self, command: str | list[str], maximized: bool = False) -> None:
         existing_xids: set[int] | None = None
@@ -3958,6 +3983,7 @@ class AiBarWindow(Gtk.Window):
         width = self.panel_width
         y, height = panel_vertical_span(
             self._monitor_workarea(),
+            geometry,
             panel.get("height", "screen"),
         )
         side = panel.get("side", "left")
@@ -3998,7 +4024,7 @@ class AiBarWindow(Gtk.Window):
 
     def _animate_panel_to(self, target_x: int) -> bool:
         current_x, _current_y = self.get_position()
-        y = self._monitor_workarea().y + PANEL_MARGIN
+        y, _height = panel_vertical_span(self._monitor_workarea(), self._monitor_geometry(), "screen")
         distance = target_x - current_x
         if abs(distance) <= 3:
             self.move(target_x, y)

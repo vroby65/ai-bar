@@ -290,6 +290,12 @@ if [ ! -f "$HOME/.config/openbox/rc.xml" ]; then
     <titleLayout>NLIMC</titleLayout>
     <keepBorder>yes</keepBorder>
   </theme>
+  <margins>
+    <top>5</top>
+    <bottom>5</bottom>
+    <left>5</left>
+    <right>5</right>
+  </margins>
 </openbox_config>
 EOF
     echo "Configurazione openbox creata con il tema Aura Midnight: $HOME/.config/openbox/rc.xml"

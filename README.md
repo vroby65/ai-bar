@@ -35,14 +35,16 @@ Run the script as a regular user, without `sudo`: it requests elevated privilege
   same Python environment
 - creates `~/.config/ai-bar/config.json` if it does not exist, using the
   configuration bundled with the installer
-- installs the `Aura Midnight` Openbox theme into `~/.themes` and creates `~/.config/openbox/rc.xml` pointing to it if it does not already exist
+- installs the `Aura Midnight` Openbox theme into `~/.themes` and creates `~/.config/openbox/rc.xml` with the theme and 5 px desktop margins if it does not already exist
 - installs Picom with the GLX renderer, 14 px rounded corners, and light 2 px
   borders, including windows that draw their own decorations (such as Calculator)
 - installs the `AI Bar Openbox` session for the login manager
 - fixes MintUpdate's tray reopening on affected versions, when MintUpdate is installed
 
-Picom starts automatically with Openbox on the next login. Its corner rules
-exclude maximized and fullscreen windows, docks, and menus. The installer writes
+Picom starts automatically with Openbox on the next login. Normal windows and
+dialogs have rounded corners, including when maximized. Openbox reserves the
+configured margins at the outer edges of the desktop. Fullscreen windows use
+the entire monitor. The installer writes
 `$XDG_CONFIG_HOME/picom.conf`, `picom/csd-border.glsl`, and
 `autostart/picom.desktop` (under `~/.config` by default), adapting the shader path
 to the installing user. Existing files are preserved as `*.ai-bar.bak` before
@@ -171,6 +173,7 @@ tiling button and starts MATE Screenshot's area selector by default.
 The grid button in the header tiles the normal, non-minimized windows on
 the monitor of the focused window in a spiral layout. It starts top-to-bottom in
 a tall work area and uses the panel monitor when no external window is focused.
+It leaves 5 px between adjacent windows and respects reserved desktop space.
 
 On X11, AI-bar launches `sshserver` in the XEmbed tray. Its icon is green when the
 service or its activation socket is active and gray when both are off, OpenSSH is
