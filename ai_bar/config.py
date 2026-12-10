@@ -308,6 +308,11 @@ def validate_config(config: dict[str, Any]) -> None:
                 raise ConfigError(
                     "launcher_groups[].buttons[].target deve essere 'terminal', 'window', 'url' oppure 'command'."
                 )
+            if "stop_command" in button:
+                field = "launcher_groups[].buttons[].stop_command"
+                if target != "window":
+                    raise ConfigError(f"{field} richiede target 'window'.")
+                validate_command(button["stop_command"], field)
             if not isinstance(button.get("maximized", False), bool):
                 raise ConfigError("launcher_groups[].buttons[].maximized deve essere true oppure false.")
             if target == "url":

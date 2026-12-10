@@ -232,6 +232,20 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaises(ConfigError):
             validate_config(config)
 
+    def test_stop_command_is_only_valid_for_window_tools(self):
+        config = default_config()
+        button = config["launcher_groups"][0]["buttons"][0]
+        button.update(target="window", stop_command=["stop-app"])
+        validate_config(config)
+
+        button["stop_command"] = []
+        with self.assertRaisesRegex(ConfigError, "stop_command"):
+            validate_config(config)
+
+        button.update(target="terminal", stop_command=["stop-app"])
+        with self.assertRaisesRegex(ConfigError, "stop_command"):
+            validate_config(config)
+
     def test_load_config_accepts_window_and_url_targets(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "config.json"

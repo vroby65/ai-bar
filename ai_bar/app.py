@@ -2276,15 +2276,18 @@ class AiBarWindow(Gtk.Window):
                 ),
             )
         elif target == "window":
-            options = {"app_id": button_config["app_id"]} if button_config.get("app_id") else {}
-            button.connect(
-                "clicked",
-                lambda _button: self._switch_embedded_window(
-                    button_config["command"],
-                    str(button_config.get("label", "")),
-                    **options,
-                ),
-            )
+            if "stop_command" in button_config:
+                button.connect("clicked", self._restart_embedded_window, button_config)
+            else:
+                options = {"app_id": button_config["app_id"]} if button_config.get("app_id") else {}
+                button.connect(
+                    "clicked",
+                    lambda _button: self._switch_embedded_window(
+                        button_config["command"],
+                        str(button_config.get("label", "")),
+                        **options,
+                    ),
+                )
         elif target == "url":
             button.connect(
                 "clicked",
@@ -3231,8 +3234,44 @@ class AiBarWindow(Gtk.Window):
         self.terminal_notebook.set_current_page(page)
         self._focus_tool_page(terminal)
 
+    def _restart_embedded_window(self, button: Gtk.Button, config: dict[str, Any]) -> None:
+        if not button.get_sensitive():
+            return
+        command = config["command"]
+        label = str(config.get("label", "")) or terminal_tab_label(command)
+        stop = config["stop_command"]
+        argv = ["/bin/sh", "-c", stop] if isinstance(stop, str) else stop
+        try:
+            process = Gio.Subprocess.new(argv, Gio.SubprocessFlags.NONE)
+        except GLib.Error as exc:
+            self._show_error(f"Impossibile chiudere {label}: {exc}")
+            return
+        button.set_sensitive(False)
+
+        def finished(process: Gio.Subprocess, result: Gio.AsyncResult) -> None:
+            button.set_sensitive(True)
+            try:
+                process.wait_check_finish(result)
+            except GLib.Error as exc:
+                self._show_error(f"Chiusura di {label} non riuscita: {exc}")
+                return
+
+            key = "window:" + command_to_shell_line(command)
+            detached = self.detached.pop(key, None)
+            previous = self.embedded.get(key)
+            if previous is not None:
+                previous.destroy()
+            if detached is not None:
+                detached.destroy()
+            self._switch_embedded_window(
+                command, label, app_id=config.get("app_id"), reuse_existing=False,
+            )
+
+        process.wait_check_async(None, finished)
+
     def _switch_embedded_window(
-        self, command: str | list[str], label: str | None = None, *, app_id: str | None = None
+        self, command: str | list[str], label: str | None = None, *,
+        app_id: str | None = None, reuse_existing: bool = True,
     ) -> None:
         if self.terminal_notebook is None:
             self._show_error("Terminale non disponibile.")
@@ -3271,7 +3310,7 @@ class AiBarWindow(Gtk.Window):
             except ValueError:
                 args = []
             matches = []
-            if app_id or len(args) == 1:
+            if reuse_existing and (app_id or len(args) == 1):
                 app_name = (app_id or os.path.basename(args[0])).casefold()
                 for window in windows:
                     name = window.get_class_group_name()

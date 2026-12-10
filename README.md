@@ -150,6 +150,9 @@ with `config.example.json` and customize:
 - `launcher_groups[].buttons[].app_id`: stable application identifier saved
   automatically when an open window is pinned; for a `window` tool, an explicit ID
   matches the X11 window class and lets a link open in an already running app.
+- `launcher_groups[].buttons[].stop_command`: optional command for a `window`
+  tool. Each click runs it before launching and embedding a fresh window.
+  The command should wait for the app to exit, and succeed if it was already closed.
 - `launcher_groups[].buttons[].target`: where the button opens its content;
   omit it to launch an external application, or set one of these values for
   tools in the panel:

@@ -1923,6 +1923,64 @@ class ClockLayoutTests(unittest.TestCase):
         window._switch_embedded_window.assert_called_once_with(["menugui"], "App")
         button.destroy()
 
+    def test_window_launcher_restarts_after_its_stop_command_finishes(self):
+        window = AiBarWindow.__new__(AiBarWindow)
+        launch = ["chatgpt", "https://example.test/"]
+        stop = ["stop-chatgpt"]
+        key = "window:" + command_to_shell_line(launch)
+        window.launcher_buttons = {}
+        window.embedded = {key: Mock()}
+        window.detached = {key: Mock()}
+        window._switch_embedded_window = Mock()
+        socket = window.embedded[key]
+        detached = window.detached[key]
+        button = window._build_launcher_button({
+            "label": "Betty", "command": launch, "target": "window",
+            "app_id": "Chatgpt", "stop_command": stop,
+        })
+        self.addCleanup(button.destroy)
+
+        with patch("ai_bar.app.Gio.Subprocess.new") as start:
+            button.emit("clicked")
+            button.emit("clicked")
+            start.assert_called_once_with(stop, Gio.SubprocessFlags.NONE)
+            self.assertFalse(button.get_sensitive())
+            window._switch_embedded_window.assert_not_called()
+            socket.destroy.assert_not_called()
+            process = start.return_value
+            process.wait_check_async.call_args.args[1](process, Mock())
+
+        self.assertTrue(button.get_sensitive())
+        socket.destroy.assert_called_once_with()
+        detached.destroy.assert_called_once_with()
+        self.assertNotIn(key, window.detached)
+        window._switch_embedded_window.assert_called_once_with(
+            launch, "Betty", app_id="Chatgpt", reuse_existing=False,
+        )
+
+    def test_window_launcher_keeps_its_page_if_the_stop_command_fails(self):
+        window = AiBarWindow.__new__(AiBarWindow)
+        window.launcher_buttons = {}
+        window.embedded = {"window:chatgpt": Mock()}
+        window._switch_embedded_window = Mock()
+        window._show_error = Mock()
+        button = window._build_launcher_button({
+            "label": "Betty", "command": ["chatgpt"], "target": "window",
+            "stop_command": ["stop-chatgpt"],
+        })
+        self.addCleanup(button.destroy)
+
+        with patch("ai_bar.app.Gio.Subprocess.new") as start:
+            button.emit("clicked")
+            process = start.return_value
+            process.wait_check_finish.side_effect = GLib.Error("Stop failed")
+            process.wait_check_async.call_args.args[1](process, Mock())
+
+        self.assertTrue(button.get_sensitive())
+        window.embedded["window:chatgpt"].destroy.assert_not_called()
+        window._switch_embedded_window.assert_not_called()
+        window._show_error.assert_called_once()
+
     def test_bottom_session_row_excludes_reload_and_preserves_shutdown_order(self):
         window = AiBarWindow.__new__(AiBarWindow)
         window.config = {"session_buttons": [
