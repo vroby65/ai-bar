@@ -1,0 +1,42 @@
+#!/usr/bin/python3
+import os
+import select
+import signal
+import time
+from contextlib import ExitStack
+from pathlib import Path
+
+
+executable = "/usr/lib/chatgpt/ChatGPT"
+poll = select.poll()
+pending = set()
+
+with ExitStack() as cleanup:
+    for process in Path("/proc").glob("[0-9]*"):
+        try:
+            if process.stat().st_uid != os.getuid():
+                continue
+            if (process / "comm").read_text().strip() != "ChatGPT":
+                continue
+            pidfd = os.pidfd_open(int(process.name))
+            cleanup.callback(os.close, pidfd)
+            if os.readlink(process / "exe").removesuffix(" (deleted)") != executable:
+                continue
+            arguments = (process / "cmdline").read_bytes().split(b"\0")
+            if any(argument.startswith(b"--type=") for argument in arguments):
+                continue
+            signal.pidfd_send_signal(pidfd, signal.SIGTERM)
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            continue
+        pending.add(pidfd)
+        poll.register(pidfd, select.POLLIN)
+
+    deadline = time.monotonic() + 10
+    while pending:
+        timeout = max(0, int((deadline - time.monotonic()) * 1000))
+        exited = poll.poll(timeout)
+        if not exited:
+            raise SystemExit("ChatGPT è ancora in esecuzione dopo 10 secondi.")
+        for pidfd, _ in exited:
+            pending.remove(pidfd)
+            poll.unregister(pidfd)

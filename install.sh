@@ -308,6 +308,7 @@ echo "Installazione dei collegamenti dei comandi..."
 sudo ln -sfn -- "$AI_BAR_BIN" /usr/local/bin/ai-bar
 sudo ln -sfn -- "$PROJECT_DIR/scripts/ai-bar-openbox-session" /usr/local/bin/ai-bar-openbox-session
 sudo ln -sfn -- "$PROJECT_DIR/scripts/ai-bar-askpass" /usr/local/bin/ai-bar-askpass
+sudo ln -sfn -- "$PROJECT_DIR/scripts/ai-bar-stop-chatgpt" /usr/local/bin/ai-bar-stop-chatgpt
 
 echo "Installazione della sessione AI Bar Openbox..."
 sudo install -Dm644 \

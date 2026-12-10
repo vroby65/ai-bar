@@ -55,6 +55,11 @@ class PackagingTests(unittest.TestCase):
             "/usr/local/bin/ai-bar-askpass",
             installer,
         )
+        self.assertIn(
+            'ln -sfn -- "$PROJECT_DIR/scripts/ai-bar-stop-chatgpt" '
+            "/usr/local/bin/ai-bar-stop-chatgpt",
+            installer,
+        )
 
     def test_installer_provides_the_graphical_askpass_dependency(self):
         installer = (ROOT / "install.sh").read_text(encoding="utf-8")

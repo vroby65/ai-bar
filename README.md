@@ -232,6 +232,15 @@ Reloading the bar returns embedded native windows to the desktop. A launcher wit
 
 AI-bar waits for the window manager to release a GUI window before embedding it,
 so Openbox cannot move Chrome app windows back out of the panel during insertion.
+For the native ChatGPT Betty tool, set `target` to `"window"`, `app_id` to
+`"Chatgpt"`, and `stop_command` to `["ai-bar-stop-chatgpt"]`, keeping the existing
+ChatGPT command and link. The installer provides this helper; from a checkout,
+use the absolute path to `scripts/ai-bar-stop-chatgpt`. Each click terminates the
+current user's native ChatGPT app and waits for it to exit before opening and
+embedding a fresh window. This also closes other windows and tasks in that same
+native app. If it has not exited after ten seconds, the launcher reports an error
+and does not start another instance.
+
 For ChatGPT login with a YubiKey, use Chrome's `--app=https://chatgpt.com` with
 `target: "window"` and your existing browser profile; the embedded WebKitGTK URL
 view does not currently support WebAuthn security keys.
