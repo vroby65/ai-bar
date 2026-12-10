@@ -3622,6 +3622,95 @@ class DetachTests(unittest.TestCase):
 
         window._build_terminal.assert_called_once_with(["test-terminal"], width_px=400)
 
+    def test_terminal_tool_tabs_are_independent_and_first_is_protected(self):
+        window = self._window()
+        notebook = Gtk.Notebook()
+        self.addCleanup(notebook.destroy)
+        window.terminal_notebook = notebook
+        window.panel_width = 400
+        window._focus_tool_page = Mock()
+        base, second, third, other, replacement = [Gtk.Box() for _ in range(5)]
+        window.terminals = {"codex": base, "fish": other}
+        window.launcher_buttons = {"codex": Gtk.Button(), "fish": Gtk.Button()}
+        window._build_terminal = Mock(side_effect=[second, third, replacement])
+        notebook.append_page(base, Gtk.Label(label="Codex"))
+        notebook.append_page(other, Gtk.Label(label="Fish"))
+        notebook.connect("switch-page", window._on_terminal_page_switched)
+        actions = window._build_detach_bar()
+        self.addCleanup(actions.destroy)
+        actions.show_all()
+        notebook.show_all()
+        notebook.set_current_page(0)
+        window._refresh_launcher_states()
+        self.assertTrue(window.new_tab_button.get_visible())
+        self.assertFalse(window.close_tab_button.get_sensitive())
+        self.assertFalse(window.cycle_tab_button.get_sensitive())
+        window._close_terminal_tab()
+        self.assertEqual(notebook.get_n_pages(), 2)
+
+        window.new_tab_button.emit("clicked")
+        window.new_tab_button.emit("clicked")
+        self.assertIs(window._current_tool_page(), third)
+        self.assertEqual(len(window.terminals), 4)
+        self.assertTrue(window.launcher_buttons["codex"].get_style_context().has_class("active-launcher"))
+        window.cycle_tab_button.emit("clicked")
+        self.assertIs(window._current_tool_page(), base)
+        window.cycle_tab_button.emit("clicked")
+        self.assertIs(window._current_tool_page(), second)
+        window._reload_current_page()
+        self.assertIs(window._current_tool_page(), replacement)
+        self.assertIs(window.terminals["codex"], base)
+        self.assertIs(window.terminals["fish"], other)
+        self.assertEqual(window._build_terminal.call_count, 3)
+        for call in window._build_terminal.call_args_list:
+            self.assertEqual(call.args[0], "codex")
+        window._close_terminal_tab()
+        self.assertEqual(len(window.terminals), 3)
+        self.assertEqual(notebook.get_n_pages(), 3)
+        self.assertIs(window._current_tool_page(), base)
+        window._switch_terminal("fish")
+        window._switch_terminal("codex")
+        window._cycle_terminal_tab()
+        self.assertIs(window._current_tool_page(), third)
+
+        web = Gtk.Box()
+        window.embedded["url:test"] = web
+        web.show_all()
+        index = notebook.append_page(web, Gtk.Label(label="Web"))
+        notebook.set_current_page(index)
+        self.assertFalse(window.new_tab_button.get_visible())
+        self.assertFalse(window.close_tab_button.get_visible())
+        self.assertFalse(window.cycle_tab_button.get_visible())
+
+    def test_detaching_one_terminal_tab_keeps_its_siblings_reachable(self):
+        window = self._window()
+        notebook = Gtk.Notebook()
+        self.addCleanup(notebook.destroy)
+        window.terminal_notebook = notebook
+        window.panel_width = 400
+        window._focus_tool_page = Mock()
+        window._place_detached = Mock()
+        window.present = Mock()
+        first, extra = Gtk.Box(), Gtk.Box()
+        window.terminals = {"codex": first}
+        window.launcher_buttons = {"codex": Gtk.Button()}
+        window._build_terminal = Mock(return_value=extra)
+        notebook.append_page(first, Gtk.Label(label="Codex"))
+        notebook.show_all()
+        window._new_terminal_tab()
+        extra_key = window._page_key(extra)
+        notebook.set_current_page(notebook.page_num(first))
+        window._detach_current_page()
+        detached = window.detached["codex"]
+        self.assertIs(detached.get_child(), first)
+        window._switch_terminal("codex")
+        self.assertIs(window._current_tool_page(), extra)
+        window._reattach("codex", detached)
+        self.assertIs(window._current_tool_page(), first)
+        window._cycle_terminal_tab()
+        self.assertIs(window._current_tool_page(), extra)
+        self.assertIs(window.terminals[extra_key], extra)
+
     def test_the_first_tab_is_detachable_too(self):
         # Con terminal.command uguale al comando di un bottone, la prima scheda
         # e' anche la sua: escluderla renderebbe quel bottone inspiegabilmente

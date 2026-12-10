@@ -1252,6 +1252,10 @@ class AiBarWindow(Gtk.Window):
         self.detached: dict[str, Gtk.Window] = {}
         self.detach_button: Gtk.Widget | None = None
         self.reload_button: Gtk.Widget | None = None
+        self.new_tab_button: Gtk.Widget | None = None
+        self.close_tab_button: Gtk.Widget | None = None
+        self.cycle_tab_button: Gtk.Widget | None = None
+        self.terminal_tab_selected: dict[str, str] = {}
         self.favicon_targets: dict[str, Gtk.Image] = {}
         self.favicon_fetched: set[str] = set()
         self.terminal_notebook: Gtk.Notebook | None = None
@@ -1294,6 +1298,7 @@ class AiBarWindow(Gtk.Window):
         self._install_css()
         self.add(self._build_content())
         self.show_all()
+        self._refresh_launcher_states()
         self._start_ssh_tray()
         self._update_status_items()
 
@@ -2680,6 +2685,11 @@ class AiBarWindow(Gtk.Window):
     ) -> None:
         if isinstance(page, Vte.Terminal):
             self.terminal = page
+        key = self._page_key(page)
+        if key in self.terminals:
+            selected = getattr(self, "terminal_tab_selected", None)
+            if selected is not None:
+                selected[self._terminal_tab_owner(key)] = key
         self._highlight_launcher(page)
         # La pagina arriva come argomento perche' durante switch-page il
         # notebook non ha ancora aggiornato la propria pagina corrente:
@@ -2692,6 +2702,8 @@ class AiBarWindow(Gtk.Window):
         # guardando. La scheda iniziale non ha un bottone, e in quel caso
         # nessuno resta acceso.
         shown = self._page_key(page)
+        if shown in self.terminals:
+            shown = self._terminal_tab_owner(shown)
         for key, button in self.launcher_buttons.items():
             style = button.get_style_context()
             if key == shown:
@@ -3188,6 +3200,12 @@ class AiBarWindow(Gtk.Window):
             return
 
         key = terminal_session_key(command)
+        attached = self._terminal_tab_keys(key)
+        selected = getattr(self, "terminal_tab_selected", {}).get(key)
+        if selected in attached:
+            key = selected
+        elif attached:
+            key = attached[0]
         # Se e' stato staccato, il suo posto non e' piu' nel notebook: senza
         # questo, page_num tornerebbe -1 e set_current_page(-1) selezionerebbe
         # l'ultima scheda invece di dirlo.
@@ -3472,6 +3490,27 @@ class AiBarWindow(Gtk.Window):
 
         bar.pack_end(detach_button, False, False, 0)
         bar.pack_end(reload_button, False, False, 0)
+        for attribute, icon_name, tooltip, action in (
+            ("new_tab_button", "list-add-symbolic", "Nuova scheda", self._new_terminal_tab),
+            ("close_tab_button", "list-remove-symbolic", "Chiudi scheda", self._close_terminal_tab),
+            ("cycle_tab_button", "object-flip-horizontal-symbolic", "Cambia scheda", self._cycle_terminal_tab),
+        ):
+            button = Gtk.Button()
+            button.get_style_context().add_class("page-action-button")
+            button.set_relief(Gtk.ReliefStyle.NONE)
+            button.set_tooltip_text(tooltip)
+            button.get_accessible().set_name(tooltip)
+            icon = Gtk.Image.new_from_icon_name(icon_name, Gtk.IconSize.MENU)
+            icon.set_pixel_size(PAGE_ACTION_ICON_SIZE)
+            button.add(icon)
+            button.connect("clicked", lambda _button, callback=action: callback())
+            button.set_no_show_all(True)
+            # Show the icon separately: the parent button is deliberately
+            # excluded from show_all so web and native pages keep two actions.
+            icon.show()
+            button.set_sensitive(False)
+            bar.pack_end(button, False, False, 0)
+            setattr(self, attribute, button)
         self.detach_button = detach_button
         self.reload_button = reload_button
         return bar
@@ -3530,6 +3569,89 @@ class AiBarWindow(Gtk.Window):
         else:
             button.connect("clicked", lambda _button: self._launch(command))
         return button
+
+    @staticmethod
+    def _terminal_tab_owner(key: str) -> str:
+        # A NUL cannot occur in a process command; it separates the command
+        # key of the permanent first tab from an additional session's ID.
+        return key.split("\0", 1)[0]
+
+    def _terminal_tab_keys(self, owner: str) -> list[str]:
+        return [
+            key for key in self.terminals
+            if self._terminal_tab_owner(key) == owner and key not in self.detached
+        ]
+
+    def _current_tool_page(self) -> Gtk.Widget | None:
+        notebook = self.terminal_notebook
+        if notebook is None:
+            return None
+        index = notebook.get_current_page()
+        return notebook.get_nth_page(index) if index >= 0 else None
+
+    def _terminal_tool_key(self, page: Gtk.Widget | None) -> str | None:
+        if page is None:
+            return None
+        key = self._page_key(page)
+        # Only launcher-owned terminals have a way back to their hidden tabs.
+        if key not in self.terminals:
+            return None
+        return key if self._terminal_tab_owner(key) in self.launcher_buttons else None
+
+    def _select_terminal_tab(self, key: str) -> None:
+        terminal = self.terminals[key]
+        notebook = self.terminal_notebook
+        index = notebook.page_num(terminal)
+        if index < 0:
+            return
+        terminal.show_all()
+        notebook.set_current_page(index)
+        self.terminal = terminal
+        self._focus_tool_page(terminal)
+        self._refresh_launcher_states(terminal)
+
+    def _new_terminal_tab(self) -> None:
+        key = self._terminal_tool_key(self._current_tool_page())
+        if key is None:
+            return
+        owner = self._terminal_tab_owner(key)
+        number = 2
+        while f"{owner}\0{number}" in self.terminals:
+            number += 1
+        new_key = f"{owner}\0{number}"
+        command = None if owner == "__shell__" else owner
+        terminal = self._build_terminal(command, width_px=self.panel_width)
+        self.terminals[new_key] = terminal
+        title = self.launcher_buttons[owner].get_tooltip_text() or terminal_tab_label(command)
+        self.terminal_notebook.append_page(terminal, Gtk.Label(label=f"{title} ({number})"))
+        self._select_terminal_tab(new_key)
+
+    def _close_terminal_tab(self) -> None:
+        page = self._current_tool_page()
+        key = self._terminal_tool_key(page)
+        if key is None or key == self._terminal_tab_owner(key):
+            return
+        owner = self._terminal_tab_owner(key)
+        keys = self._terminal_tab_keys(owner)
+        index = keys.index(key)
+        remaining = keys[:index] + keys[index + 1:]
+        if remaining:
+            self._select_terminal_tab(remaining[max(0, index - 1)])
+        self.terminals.pop(key)
+        self.terminal_notebook.remove(page)
+        page.destroy()
+        current = self._current_tool_page()
+        if current is not None:
+            self._focus_tool_page(current)
+        self._refresh_launcher_states()
+
+    def _cycle_terminal_tab(self) -> None:
+        key = self._terminal_tool_key(self._current_tool_page())
+        if key is None:
+            return
+        keys = self._terminal_tab_keys(self._terminal_tab_owner(key))
+        if len(keys) > 1:
+            self._select_terminal_tab(keys[(keys.index(key) + 1) % len(keys)])
 
     def _detachable_page(self, page: Gtk.Widget | None) -> bool:
         if page is None:
@@ -3609,7 +3731,11 @@ class AiBarWindow(Gtk.Window):
         # irraggiungibile, perche' le linguette sono nascoste e a una scheda
         # ci si arriva solo dal pulsante che la possiede.
         if notebook.get_n_pages() > 0:
-            notebook.set_current_page(0)
+            siblings = self._terminal_tab_keys(self._terminal_tab_owner(key)) if key in self.terminals else []
+            if siblings:
+                notebook.set_current_page(notebook.page_num(self.terminals[siblings[0]]))
+            else:
+                notebook.set_current_page(0)
         self._refresh_launcher_states()
 
     def _place_detached(self, window: Gtk.Window) -> None:
@@ -3695,7 +3821,8 @@ class AiBarWindow(Gtk.Window):
         if detached_window is None and notebook is None:
             return
 
-        command = None if key == "__shell__" else key
+        owner = self._terminal_tab_owner(key)
+        command = None if owner == "__shell__" else owner
         replacement = self._build_terminal(command, width_px=self.panel_width)
         self.terminals[key] = replacement
         replacement.show_all()
@@ -3714,7 +3841,7 @@ class AiBarWindow(Gtk.Window):
         page.destroy()
         self.terminal = replacement
         GLib.idle_add(self._focus_tool_page, replacement)
-        self._refresh_launcher_states(replacement)
+        self._refresh_launcher_states(replacement if detached_window is None else None)
 
     def _focus_tool_page(self, page: Gtk.Widget) -> bool:
         if page.get_mapped():
@@ -3738,9 +3865,23 @@ class AiBarWindow(Gtk.Window):
             self.detach_button.set_sensitive(self._detachable_page(page))
         if self.reload_button is not None:
             self.reload_button.set_sensitive(self._reloadable_page(page))
+        new_tab_button = getattr(self, "new_tab_button", None)
+        if new_tab_button is not None:
+            key = self._terminal_tool_key(page)
+            visible = key is not None
+            owner = self._terminal_tab_owner(key) if visible else None
+            keys = self._terminal_tab_keys(owner) if visible else []
+            for button in (new_tab_button, self.close_tab_button, self.cycle_tab_button):
+                button.set_visible(visible)
+            new_tab_button.set_sensitive(visible)
+            self.close_tab_button.set_sensitive(visible and key != owner)
+            self.cycle_tab_button.set_sensitive(len(keys) > 1)
+            self.cycle_tab_button.set_tooltip_text(
+                f"Cambia scheda ({keys.index(key) + 1}/{len(keys)})"
+                if key in keys else "Cambia scheda")
         for key, button in self.launcher_buttons.items():
             style = button.get_style_context()
-            if key in self.detached:
+            if any(self._terminal_tab_owner(detached_key) == key for detached_key in self.detached):
                 style.add_class("detached-launcher")
             else:
                 style.remove_class("detached-launcher")
