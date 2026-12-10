@@ -3472,6 +3472,8 @@ class AiBarWindow(Gtk.Window):
         reload_icon.set_pixel_size(PAGE_ACTION_ICON_SIZE)
         reload_button.add(reload_icon)
         reload_button.connect("clicked", lambda _button: self._reload_current_page())
+        reload_button.set_no_show_all(True)
+        reload_icon.show()
         reload_button.set_sensitive(False)
 
         detach_button = Gtk.Button()
@@ -3491,8 +3493,8 @@ class AiBarWindow(Gtk.Window):
         bar.pack_end(detach_button, False, False, 0)
         bar.pack_end(reload_button, False, False, 0)
         for attribute, icon_name, tooltip, action in (
+            ("close_tab_button", "window-close-symbolic", "Chiudi scheda", self._close_terminal_tab),
             ("new_tab_button", "list-add-symbolic", "Nuova scheda", self._new_terminal_tab),
-            ("close_tab_button", "list-remove-symbolic", "Chiudi scheda", self._close_terminal_tab),
             ("cycle_tab_button", "object-flip-horizontal-symbolic", "Cambia scheda", self._cycle_terminal_tab),
         ):
             button = Gtk.Button()
@@ -3863,11 +3865,12 @@ class AiBarWindow(Gtk.Window):
             page = notebook.get_nth_page(index) if index >= 0 else None
         if self.detach_button is not None:
             self.detach_button.set_sensitive(self._detachable_page(page))
+        key = self._terminal_tool_key(page)
         if self.reload_button is not None:
+            self.reload_button.set_visible(key is None)
             self.reload_button.set_sensitive(self._reloadable_page(page))
         new_tab_button = getattr(self, "new_tab_button", None)
         if new_tab_button is not None:
-            key = self._terminal_tool_key(page)
             visible = key is not None
             owner = self._terminal_tab_owner(key) if visible else None
             keys = self._terminal_tab_keys(owner) if visible else []

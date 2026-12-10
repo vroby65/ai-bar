@@ -3628,7 +3628,7 @@ class DetachTests(unittest.TestCase):
         self.addCleanup(notebook.destroy)
         window.terminal_notebook = notebook
         window.panel_width = 400
-        window._focus_tool_page = Mock()
+        window._focus_tool_page = Mock(return_value=False)
         base, second, third, other, replacement = [Gtk.Box() for _ in range(5)]
         window.terminals = {"codex": base, "fish": other}
         window.launcher_buttons = {"codex": Gtk.Button(), "fish": Gtk.Button()}
@@ -3642,15 +3642,25 @@ class DetachTests(unittest.TestCase):
         notebook.show_all()
         notebook.set_current_page(0)
         window._refresh_launcher_states()
-        self.assertTrue(window.new_tab_button.get_visible())
+        actions.show_all()
+        self.assertEqual(
+            [button for button in actions.get_children() if button.get_visible()],
+            [window.cycle_tab_button, window.new_tab_button,
+             window.close_tab_button, window.detach_button],
+        )
+        self.assertEqual(
+            window.close_tab_button.get_child().get_icon_name()[0],
+            "window-close-symbolic",
+        )
         self.assertFalse(window.close_tab_button.get_sensitive())
         self.assertFalse(window.cycle_tab_button.get_sensitive())
-        window._close_terminal_tab()
+        window.close_tab_button.emit("clicked")
         self.assertEqual(notebook.get_n_pages(), 2)
 
         window.new_tab_button.emit("clicked")
         window.new_tab_button.emit("clicked")
         self.assertIs(window._current_tool_page(), third)
+        third_key = window._page_key(third)
         self.assertEqual(len(window.terminals), 4)
         self.assertTrue(window.launcher_buttons["codex"].get_style_context().has_class("active-launcher"))
         window.cycle_tab_button.emit("clicked")
@@ -3659,15 +3669,16 @@ class DetachTests(unittest.TestCase):
         self.assertIs(window._current_tool_page(), second)
         window._reload_current_page()
         self.assertIs(window._current_tool_page(), replacement)
-        self.assertIs(window.terminals["codex"], base)
-        self.assertIs(window.terminals["fish"], other)
-        self.assertEqual(window._build_terminal.call_count, 3)
-        for call in window._build_terminal.call_args_list:
-            self.assertEqual(call.args[0], "codex")
-        window._close_terminal_tab()
-        self.assertEqual(len(window.terminals), 3)
+        self.assertTrue(window.close_tab_button.get_sensitive())
+        window.close_tab_button.emit("clicked")
+        self.assertEqual(window.terminals, {"codex": base, "fish": other, third_key: third})
         self.assertEqual(notebook.get_n_pages(), 3)
         self.assertIs(window._current_tool_page(), base)
+        self.assertEqual(window._build_terminal.call_args_list, [
+            unittest.mock.call("codex", width_px=400),
+            unittest.mock.call("codex", width_px=400),
+            unittest.mock.call("codex", width_px=400),
+        ])
         window._switch_terminal("fish")
         window._switch_terminal("codex")
         window._cycle_terminal_tab()
@@ -3678,9 +3689,10 @@ class DetachTests(unittest.TestCase):
         web.show_all()
         index = notebook.append_page(web, Gtk.Label(label="Web"))
         notebook.set_current_page(index)
-        self.assertFalse(window.new_tab_button.get_visible())
-        self.assertFalse(window.close_tab_button.get_visible())
-        self.assertFalse(window.cycle_tab_button.get_visible())
+        self.assertEqual(
+            [button for button in actions.get_children() if button.get_visible()],
+            [window.reload_button, window.detach_button],
+        )
 
     def test_detaching_one_terminal_tab_keeps_its_siblings_reachable(self):
         window = self._window()
@@ -3849,11 +3861,12 @@ class DetachTests(unittest.TestCase):
         self.assertIs(actions.get_parent(), tool_area)
         self.assertEqual(actions.get_halign(), Gtk.Align.END)
         self.assertEqual(actions.get_valign(), Gtk.Align.START)
-        self.assertEqual(set(actions.get_children()), {
-            window.reload_button, window.detach_button,
-        })
         root.show_all()
         window._refresh_launcher_states()
+        self.assertEqual(
+            [button for button in actions.get_children() if button.get_visible()],
+            [window.reload_button, window.detach_button],
+        )
         self.assertTrue(window.reload_button.get_sensitive())
         self.assertTrue(window.detach_button.get_sensitive())
         window.reload_button.emit("clicked")
