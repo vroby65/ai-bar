@@ -3843,6 +3843,13 @@ class AiBarWindow(Gtk.Window):
 
         if key in self.embedded:
             if isinstance(page, Gtk.Socket):
+                for group in self.config.get("launcher_groups", []):
+                    for config in group.get("buttons", []):
+                        if (config.get("target") == "window"
+                                and config.get("stop_command")
+                                and launcher_page_key(config) == key):
+                            self._restart_embedded_window(self.launcher_buttons[key], config)
+                            return
                 notebook = self.terminal_notebook
                 if notebook is None:
                     return
@@ -3906,7 +3913,8 @@ class AiBarWindow(Gtk.Window):
             self.detach_button.set_sensitive(self._detachable_page(page))
         key = self._terminal_tool_key(page)
         if self.reload_button is not None:
-            self.reload_button.set_visible(key is None)
+            self.reload_button.set_visible(
+                key is None or key == self._terminal_tab_owner(key))
             self.reload_button.set_sensitive(self._reloadable_page(page))
         new_tab_button = getattr(self, "new_tab_button", None)
         if new_tab_button is not None:
@@ -3915,6 +3923,7 @@ class AiBarWindow(Gtk.Window):
             keys = self._terminal_tab_keys(owner) if visible else []
             for button in (new_tab_button, self.close_tab_button, self.cycle_tab_button):
                 button.set_visible(visible)
+            self.close_tab_button.set_visible(visible and key != owner)
             new_tab_button.set_sensitive(visible)
             self.close_tab_button.set_sensitive(visible and key != owner)
             self.cycle_tab_button.set_sensitive(len(keys) > 1)

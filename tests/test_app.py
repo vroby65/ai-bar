@@ -3704,7 +3704,7 @@ class DetachTests(unittest.TestCase):
         self.assertEqual(
             [button for button in actions.get_children() if button.get_visible()],
             [window.cycle_tab_button, window.new_tab_button,
-             window.close_tab_button, window.detach_button],
+             window.reload_button, window.detach_button],
         )
         self.assertEqual(
             window.close_tab_button.get_child().get_icon_name()[0],
@@ -3712,7 +3712,10 @@ class DetachTests(unittest.TestCase):
         )
         self.assertFalse(window.close_tab_button.get_sensitive())
         self.assertFalse(window.cycle_tab_button.get_sensitive())
-        window.close_tab_button.emit("clicked")
+        self.assertTrue(window.reload_button.get_sensitive())
+        with patch.object(window, "_reload_page") as reload_page:
+            window.reload_button.emit("clicked")
+        reload_page.assert_called_once_with(base)
         self.assertEqual(notebook.get_n_pages(), 2)
 
         window.new_tab_button.emit("clicked")
@@ -4095,6 +4098,24 @@ class DetachTests(unittest.TestCase):
         GLib.timeout_add(20, lambda: (loop.quit(), False)[1])
         loop.run()
         self.assertIs(host.get_focus(), webview)
+
+    def test_window_reload_uses_the_configured_stop_command(self):
+        window = self._window()
+        config = {"target": "window", "label": "Betty",
+                  "command": ["chatgpt", "https://example.test/"],
+                  "app_id": "Chatgpt", "stop_command": ["stop-chatgpt"]}
+        key = "window:" + command_to_shell_line(config["command"])
+        window.config["launcher_groups"] = [{"buttons": [config]}]
+        button = Gtk.Button()
+        self.addCleanup(button.destroy)
+        window.launcher_buttons[key] = button
+        socket = window._build_embedded_socket(key)
+        self.addCleanup(socket.destroy)
+        window.embedded[key] = socket
+        window._restart_embedded_window = Mock()
+        window._reload_page(socket)
+        window._restart_embedded_window.assert_called_once_with(button, config)
+        self.assertIs(window.embedded[key], socket)
 
     def test_reload_button_restarts_the_current_window_tool(self):
         window = self._window()
