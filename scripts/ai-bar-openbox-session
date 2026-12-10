@@ -67,7 +67,7 @@ run_session_action() {
     local status
     local temporary_result="${AI_BAR_SESSION_RESULT}.tmp"
 
-    if output="$("$SYSTEMCTL_BIN" "$action" 2>&1)"; then
+    if output="$("$SYSTEMCTL_BIN" --no-ask-password --check-inhibitors=yes "$action" 2>&1)"; then
         status=0
     else
         status=$?

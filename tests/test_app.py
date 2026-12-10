@@ -1995,6 +1995,18 @@ class ClockLayoutTests(unittest.TestCase):
             "Comando non riuscito (1): systemctl reboot\nAccess denied"
         )
 
+    def test_power_actions_without_supervisor_do_not_prompt_or_override_inhibitors(self):
+        window = AiBarWindow.__new__(AiBarWindow)
+        window._run_session_command = Mock()
+
+        with patch.dict(os.environ, {}, clear=True):
+            for action in ("reboot", "poweroff"):
+                with self.subTest(action=action):
+                    window._run_session_action(action)
+                    window._run_session_command.assert_called_with(
+                        ["/usr/bin/systemctl", "--no-ask-password", "--check-inhibitors=yes", action]
+                    )
+
     def test_failed_session_command_shows_its_error(self):
         window = AiBarWindow.__new__(AiBarWindow)
         window._show_error = Mock()

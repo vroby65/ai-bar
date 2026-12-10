@@ -495,7 +495,7 @@ class PackagingTests(unittest.TestCase):
             action_log = temporary / "systemctl-action"
             systemctl = temporary / "systemctl"
             systemctl.write_text(
-                "#!/usr/bin/env bash\nprintf '%s\\n' \"$1\" > \"$ACTION_LOG\"\nprintf 'Access denied\\n' >&2\nexit 7\n",
+                "#!/usr/bin/env bash\nprintf '%s\\n' \"$@\" > \"$ACTION_LOG\"\nprintf 'Access denied\\n' >&2\nexit 7\n",
                 encoding="utf-8",
             )
             systemctl.chmod(0o755)
@@ -548,7 +548,10 @@ class PackagingTests(unittest.TestCase):
                 timeout=5,
             )
 
-            self.assertEqual(action_log.read_text(encoding="utf-8"), "reboot\n")
+            self.assertEqual(
+                action_log.read_text(encoding="utf-8"),
+                "--no-ask-password\n--check-inhibitors=yes\nreboot\n",
+            )
             self.assertEqual(result_log.read_text(encoding="utf-8"), "7\nAccess denied\n")
 
 

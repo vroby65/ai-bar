@@ -3140,12 +3140,13 @@ class AiBarWindow(Gtk.Window):
         ).start()
 
     def _run_session_action(self, action: str) -> None:
+        command = ["/usr/bin/systemctl", "--no-ask-password", "--check-inhibitors=yes", action]
         try:
             supervisor_pid = int(os.environ["AI_BAR_SESSION_SUPERVISOR_PID"])
             result_path = Path(os.environ["AI_BAR_SESSION_RESULT"])
             result_dir = Path(os.environ["AI_BAR_SESSION_RESULT_DIR"])
         except (KeyError, ValueError):
-            self._run_session_command(["/usr/bin/systemctl", action])
+            self._run_session_command(command)
             return
 
         if (
@@ -3153,7 +3154,7 @@ class AiBarWindow(Gtk.Window):
             or result_path.parent != result_dir
             or not result_path.name.startswith("ai-bar-session-result-")
         ):
-            self._run_session_command(["/usr/bin/systemctl", action])
+            self._run_session_command(command)
             return
 
         try:

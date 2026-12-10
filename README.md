@@ -165,6 +165,10 @@ with `config.example.json` and customize:
 - `webview.hardware_acceleration`: `never` (the default), `on-demand`, or `always` for web app tabs
 - `session_buttons`: commands at the bottom of the panel, such as logout, reboot, and powerdown. Legacy `reload` entries are ignored.
 
+The reboot and powerdown buttons use the current session's authorization without
+prompting for a password. They respect systemd's shutdown inhibitors and show an
+error if the action is blocked.
+
 The default display button opens MATE's display settings (`mate-display-properties`).
 The recording, Sync, and xkill buttons sit immediately to the right of the Quick
 Launchers. The screenshot button sits directly to the left of the window
