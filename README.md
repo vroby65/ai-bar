@@ -110,6 +110,9 @@ every three seconds. Left- or right-click the IP to open the network menu. Libre
 launches the installed Chrome Beta speed test app. FRITZ!Box and FritzMonitor open
 the router at `http://192.168.178.1/` and the local dashboard at
 `http://127.0.0.1:8090/` in dedicated Chrome app windows.
+Speedometer 2 shows live received and transmitted traffic on the interface used
+for internet access, in a dedicated GNOME Terminal window. It uses the
+`speedometer` and `gnome-terminal` packages.
 The public IP is fetched from `https://api.ipify.org` in the background at startup and
 every minute. Its color reflects the HTTPS response time, including connection
 setup: green up to 200 ms, yellow up to 800 ms, red above 800 ms or on failure.

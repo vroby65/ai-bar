@@ -620,21 +620,44 @@ class ClockLayoutTests(unittest.TestCase):
         window._tile_windows_spiral.assert_called_once_with(tile)
 
     @patch("ai_bar.app.GLib.timeout_add_seconds")
-    def test_ip_menu_items_open_the_three_network_tools(self, _timeout):
+    def test_ip_menu_items_open_the_network_tools(self, _timeout):
         window = AiBarWindow.__new__(AiBarWindow)
         window.config = default_config()
         window._launch = Mock()
         clock = window._build_clock()
         self.addCleanup(clock.destroy)
         items = window.public_ip_menu.get_children()
-        self.assertEqual([item.get_label() for item in items], ["LibreSpeed", "FRITZ!Box", "FritzMonitor"])
-        for item in items:
-            item.activate()
+        self.assertEqual([item.get_label() for item in items],
+                         ["LibreSpeed", "Speedometer 2", "FRITZ!Box", "FritzMonitor"])
+        with patch("ai_bar.app.run_text_command", return_value="1.1.1.1 dev wlan0 src 192.0.2.2") as run, \
+             patch("ai_bar.app.GLib.find_program_in_path", return_value="/usr/bin/speedometer"):
+            for item in items:
+                item.activate()
+        run.assert_called_once_with(["ip", "-o", "route", "get", "1.1.1.1"])
         self.assertEqual(window._launch.call_args_list, [
             call(["gtk-launch", "chrome-nbiekbfobbodclgbbjnmabmomekfpaap-Default.desktop"]),
+            call(["gnome-terminal", "--title=Speedometer 2", "--",
+                  "/usr/bin/speedometer", "-r", "wlan0", "-t", "wlan0"]),
             call(["google-chrome", "--app=http://192.168.178.1/"]),
             call(["google-chrome", "--app=http://127.0.0.1:8090/"]),
         ])
+
+    @patch("ai_bar.app.GLib.find_program_in_path")
+    @patch("ai_bar.app.run_text_command", return_value="")
+    def test_speedometer_reports_missing_program_or_route(self, _run, find_program):
+        window = AiBarWindow.__new__(AiBarWindow)
+        window._launch = Mock()
+        window._show_error = Mock()
+        for program, message in (
+            (None, "Speedometer 2 non è installato (pacchetto speedometer)."),
+            ("/usr/bin/speedometer", "Nessuna interfaccia di rete attiva per Speedometer 2."),
+        ):
+            with self.subTest(program=program):
+                find_program.return_value = program
+                window._show_error.reset_mock()
+                window._open_speedometer(None)
+                window._show_error.assert_called_once_with(message)
+        window._launch.assert_not_called()
 
     @unittest.skipIf(X is None, "python-xlib not available")
     @patch("ai_bar.app.GLib.timeout_add_seconds")

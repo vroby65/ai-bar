@@ -1437,6 +1437,9 @@ class AiBarWindow(Gtk.Window):
             item = Gtk.MenuItem(label=label)
             item.connect("activate", lambda _item, args: self._launch(args), command)
             self.public_ip_menu.append(item)
+        speedometer = Gtk.MenuItem(label="Speedometer 2")
+        speedometer.connect("activate", self._open_speedometer)
+        self.public_ip_menu.insert(speedometer, 1)
         self.public_ip_menu.attach_to_widget(self.public_ip_link, None)
         self.public_ip_link.connect("button-press-event", self._on_public_ip_button_press)
         self.clock_details.pack_start(self.public_ip_link, False, False, 0)
@@ -1485,6 +1488,20 @@ class AiBarWindow(Gtk.Window):
         self.public_ip_menu.show_all()
         self.public_ip_menu.popup_at_widget(widget, Gdk.Gravity.SOUTH_WEST, Gdk.Gravity.NORTH_WEST, event)
         return True
+
+    def _open_speedometer(self, _item: Gtk.MenuItem) -> None:
+        program = GLib.find_program_in_path("speedometer")
+        if not program:
+            self._show_error("Speedometer 2 non è installato (pacchetto speedometer).")
+            return
+        route = run_text_command(["ip", "-o", "route", "get", "1.1.1.1"])
+        device = re.search(r"\bdev\s+(\S+)", route)
+        if not device:
+            self._show_error("Nessuna interfaccia di rete attiva per Speedometer 2.")
+            return
+        interface = device[1]
+        self._launch(["gnome-terminal", "--title=Speedometer 2", "--",
+                      program, "-r", interface, "-t", interface])
 
     def _refresh_public_ip(self) -> bool:
         def fetch() -> None:
