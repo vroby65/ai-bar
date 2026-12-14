@@ -62,6 +62,7 @@ except Exception:  # pragma: no cover - exercised only on systems without python
     rq = None
 
 from .config import ConfigError, default_config, default_config_path, load_config
+from .power import POWER_PROFILE_LABELS, PowerState, read_power_state, set_power_profile
 from .xapp_tray import XAppStatusIconHost
 from .xembed_tray import XEmbedTrayHost
 
@@ -501,6 +502,8 @@ class VolumeState:
 class BatteryState:
     percent: int
     status: str
+    power_watts: float | None = None
+    hours_remaining: float | None = None
 
 
 class RecordingAreaSelector(Gtk.Dialog):
@@ -1644,6 +1647,14 @@ class AiBarWindow(Gtk.Window):
         return button
 
     def _build_battery_status(self) -> Gtk.Widget:
+        self.battery_state: BatteryState | None = None
+        self.battery_power_state: PowerState | None = None
+        self.battery_power_menu: Gtk.Menu | None = None
+        self.battery_power_loading = False
+        self.battery_power_changing = False
+        self.battery_power_syncing = False
+        self.battery_power_closed = False
+        self.battery_power_generation = 0
         button = Gtk.Button()
         button.get_style_context().add_class("status-button")
         add_accent_color(button, 4)
@@ -1654,8 +1665,136 @@ class AiBarWindow(Gtk.Window):
         inner.pack_start(icon, False, False, 0)
         inner.pack_start(label, False, False, 0)
         button.add(inner)
+        button.connect("clicked", lambda widget: self._on_battery_clicked(widget))
         self.battery_statuses.append((button, label, icon))
         return button
+
+    def _on_battery_clicked(self, button: Gtk.Button) -> None:
+        if self.battery_power_menu is not None:
+            self.battery_power_menu.destroy()
+        menu = self._build_battery_power_menu()
+        self._refresh_battery_power()
+        menu.popup_at_widget(button, Gdk.Gravity.SOUTH_WEST, Gdk.Gravity.NORTH_WEST, None)
+
+    def _build_battery_power_menu(self) -> Gtk.Menu:
+        menu = Gtk.Menu()
+        self.battery_power_menu = menu
+        self.battery_power_heading = Gtk.MenuItem()
+        self.battery_power_summary = Gtk.MenuItem()
+        self.battery_power_detail = Gtk.MenuItem()
+        for item in (self.battery_power_heading, self.battery_power_summary, self.battery_power_detail):
+            item.set_sensitive(False)
+            menu.append(item)
+        menu.append(Gtk.SeparatorMenuItem())
+        self.battery_power_choices = {}
+        group = None
+        for profile, label in POWER_PROFILE_LABELS.items():
+            item = Gtk.RadioMenuItem.new_with_label(group, label)
+            group = item.get_group()
+            self.battery_power_choices[profile] = item
+            menu.append(item)
+        self.battery_power_unknown = Gtk.RadioMenuItem.new_with_label(group, "")
+        self.battery_power_unknown.set_active(True)
+        for profile, item in self.battery_power_choices.items():
+            item.connect("toggled", self._on_battery_power_toggled, profile)
+        self.battery_power_choices["ultra"].set_tooltip_text(
+            "CPU max 1,6 GHz, turbo spento e luminosità al massimo 35%.\n"
+            "Le operazioni pesanti rallentano. Le impostazioni precedenti vengono salvate.")
+        menu.append(Gtk.SeparatorMenuItem())
+        self.battery_power_restore = Gtk.MenuItem(label="Ripristina impostazioni precedenti")
+        self.battery_power_restore.connect("activate", lambda _: self._change_battery_power("restore"))
+        menu.append(self.battery_power_restore)
+        menu.show_all()
+        self._sync_battery_power_menu()
+        return menu
+
+    def _sync_battery_power_menu(self) -> None:
+        if self.battery_power_menu is None:
+            return
+        state = self.battery_power_state
+        changing = self.battery_power_changing
+        name = POWER_PROFILE_LABELS.get(state.profile, "Non disponibile") if state else "Lettura in corso…"
+        self.battery_power_heading.set_label("Applicazione del profilo…" if changing else f"Profilo: {name}")
+        self.battery_power_summary.set_label(battery_summary(self.battery_state) if self.battery_state else "Batteria assente")
+        detail = ""
+        if state and state.max_ghz is not None:
+            turbo = "spento" if state.turbo is False else "attivo" if state.turbo else "non disponibile"
+            detail = f"CPU max {state.max_ghz:.2f} GHz · turbo {turbo}"
+        self.battery_power_detail.set_label(detail)
+        self.battery_power_detail.set_visible(bool(detail))
+        self.battery_power_syncing = True
+        try:
+            self.battery_power_choices.get(state.profile if state else "", self.battery_power_unknown).set_active(True)
+        finally:
+            self.battery_power_syncing = False
+        for profile, item in self.battery_power_choices.items():
+            available = state and (profile in state.available_profiles or (
+                profile == "ultra" and state.helper_available and "power-saver" in state.available_profiles))
+            item.set_sensitive(bool(available) and not changing)
+        self.battery_power_restore.set_sensitive(bool(state and state.helper_available) and not changing)
+
+    def _refresh_battery_power(self) -> None:
+        if self.battery_power_loading or self.battery_power_changing or self.battery_power_closed:
+            return
+        self.battery_power_loading = True
+        generation = self.battery_power_generation
+        def fetch() -> None:
+            state = read_power_state()
+            GLib.idle_add(self._show_battery_power_state, state, generation)
+        threading.Thread(target=fetch, daemon=True).start()
+
+    def _show_battery_power_state(self, state: PowerState, generation: int | None = None) -> bool:
+        if generation is not None and generation != self.battery_power_generation:
+            return False
+        self.battery_power_loading = False
+        if self.battery_power_closed or self.battery_power_changing:
+            return False
+        self.battery_power_state = state
+        self._update_battery_tooltips()
+        self._sync_battery_power_menu()
+        return False
+
+    def _on_battery_power_toggled(self, item: Gtk.RadioMenuItem, profile: str) -> None:
+        if item.get_active() and not self.battery_power_syncing:
+            self._change_battery_power(profile)
+
+    def _change_battery_power(self, profile: str) -> None:
+        if self.battery_power_changing or self.battery_power_closed:
+            return
+        # A read started before this change must not overwrite its result.
+        self.battery_power_generation += 1
+        self.battery_power_loading = False
+        self.battery_power_changing = True
+        self._sync_battery_power_menu()
+        def change() -> None:
+            error = None
+            try:
+                set_power_profile(profile)
+            except Exception as exc:
+                error = str(exc)
+            GLib.idle_add(self._battery_power_changed, error)
+        threading.Thread(target=change, daemon=True).start()
+
+    def _battery_power_changed(self, error: str | None) -> bool:
+        self.battery_power_changing = False
+        if self.battery_power_closed:
+            return False
+        self._sync_battery_power_menu()
+        self._refresh_battery_power()
+        if error:
+            self._show_error(f"Profilo energetico non applicato: {error}")
+        return False
+
+    def _update_battery_tooltips(self) -> None:
+        if self.battery_state is None:
+            return
+        tooltip = "Batteria: " + battery_summary(self.battery_state)
+        if self.battery_power_state is not None:
+            name = POWER_PROFILE_LABELS.get(self.battery_power_state.profile, "Non disponibile")
+            tooltip += f"\nProfilo: {name}"
+        tooltip += "\nClic per cambiare profilo energetico"
+        for button, _label, _icon in self.battery_statuses:
+            button.set_tooltip_text(tooltip)
 
     def _build_volume_control(self, item: dict[str, Any]) -> Gtk.Widget:
         control = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
@@ -2504,6 +2643,9 @@ class AiBarWindow(Gtk.Window):
         return False
 
     def _on_destroy(self, _window: Gtk.Window) -> None:
+        self.battery_power_closed = True
+        if getattr(self, "battery_power_menu", None) is not None:
+            self.battery_power_menu.destroy()
         self._stop_screen_recording(wait=True)
         if self.volume_update_timeout_id is not None:
             GLib.source_remove(self.volume_update_timeout_id)
@@ -2762,20 +2904,20 @@ class AiBarWindow(Gtk.Window):
                 label.set_text(read_wifi_status())
 
         battery = read_battery_state()
+        self.battery_state = battery
         for button, label, icon in getattr(self, "battery_statuses", []):
             if battery is None:
                 button.hide()
                 continue
             label.set_text(f"{battery.percent}%")
-            status_label = {
-                "Charging": "in carica",
-                "Discharging": "in scarica",
-                "Full": "carica",
-                "Not charging": "collegata",
-            }.get(battery.status, battery.status.lower())
-            button.set_tooltip_text(f"Batteria: {battery.percent}% · {status_label}")
             icon.set_from_icon_name(battery_icon_name(battery), Gtk.IconSize.BUTTON)
             button.show_all()
+
+        if getattr(self, "battery_statuses", []):
+            self._update_battery_tooltips()
+            self._sync_battery_power_menu()
+            if battery is not None:
+                self._refresh_battery_power()
 
         if self.volume_controls:
             state = read_volume_state()
@@ -4504,8 +4646,34 @@ def read_battery_state(
             status = (supply / "status").read_text(encoding="utf-8").strip()
         except (OSError, ValueError):
             continue
-        return BatteryState(percent=max(0, min(100, percent)), status=status)
+        watts, hours = None, None
+        if status == "Discharging":
+            def value(name: str) -> float:
+                try:
+                    return float((supply / name).read_text(encoding="utf-8")) / 1e6
+                except (OSError, ValueError):
+                    return 0.0
+            voltage = value("voltage_now")
+            power = abs(value("power_now")) or abs(value("current_now")) * voltage
+            energy = value("energy_now") or value("charge_now") * voltage
+            if power > 0:
+                watts = power
+                if energy > 0:
+                    hours = energy / power
+        return BatteryState(percent=max(0, min(100, percent)), status=status, power_watts=watts, hours_remaining=hours)
     return None
+
+
+def battery_summary(state: BatteryState) -> str:
+    status = {"Charging": "in carica", "Discharging": "in scarica", "Full": "carica",
+              "Not charging": "collegata"}.get(state.status, state.status.lower())
+    summary = f"{state.percent}% · {status}"
+    if state.power_watts is not None:
+        summary += f" · {state.power_watts:.1f} W"
+    if state.hours_remaining is not None:
+        minutes = round(state.hours_remaining * 60)
+        summary += f" · ~{minutes // 60}h {minutes % 60:02d}m"
+    return summary
 
 
 def battery_icon_name(state: BatteryState) -> str:

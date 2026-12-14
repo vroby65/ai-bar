@@ -2,8 +2,22 @@
 
 A GTK side panel similar to a desktop bar, with the date and time at the top, a tray/status area with a window list, two configurable launcher groups, and an embedded terminal at the bottom.
 
-On laptops, the status area shows the battery percentage and charging state;
-the indicator is hidden when no battery is detected.
+On laptops, click the battery percentage to open the power menu. It shows the
+charging state, battery discharge in watts, estimated remaining time, current
+power profile, CPU frequency limit and turbo state. The indicator is hidden when
+no battery is detected. Measurements are read from the battery; the remaining
+time is an estimate based on current consumption.
+
+Choose **Prestazioni**, **Bilanciato**, **Risparmio standard**, or **Ultra risparmio**
+from the same menu, without a separate tray app. Standard profiles use
+power-profiles-daemon. When the fixed-preset system helper
+`/usr/local/libexec/energy-tray-helper` and its PolicyKit policy are already
+installed, the menu also offers Ultra and restoration of the previous settings.
+Ultra limits the CPU to 1.6 GHz, disables turbo, prefers energy efficiency and
+caps brightness at 35%; heavier tasks run slower. Leaving Ultra restores the
+previous CPU limits and brightness, respecting manual brightness changes.
+Unavailable profiles are disabled, and failed changes show an error without
+reporting success. Profile reads and changes run outside the GTK thread.
 
 The volume control expands or shrinks to fill the space left by the other status
 widgets, keeping them on one row whenever their minimum widths fit the panel.
