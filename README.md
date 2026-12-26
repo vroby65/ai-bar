@@ -248,6 +248,7 @@ Reloading the bar returns embedded native windows to the desktop. A launcher wit
 
 AI-bar waits for the window manager to release a GUI window before embedding it,
 so Openbox cannot move Chrome app windows back out of the panel during insertion.
+It waits up to one minute for the window, including a slow first browser launch.
 For the native ChatGPT Betty tool, set `target` to `"window"`, `app_id` to
 `"Chatgpt"`, and `stop_command` to `["ai-bar-stop-chatgpt"]`, keeping the existing
 ChatGPT command and link. The installer provides this helper; from a checkout,
@@ -268,6 +269,11 @@ The embedded tray supports XApp icons and, in X11 sessions, XEmbed icons. Applet
 ## LightDM/Openbox session
 
 The session is installed by `install.sh`. Log out of the graphical session, select `AI Bar Openbox` in the LightDM session chooser, and log in. The installer enables the GNOME Keyring user socket so the login keyring can be unlocked by LightDM; after installing, log out and back in for this to take effect. The launcher finds the command installed by `pipx`, loads the application code from the repository checkout, and uses `~/.config/ai-bar/config.json`. Keep the checkout in the same path while testing. Window decorations use the bundled `Aura Midnight` Openbox theme, copied to `~/.themes` by the installer; an existing `~/.config/openbox/rc.xml` is left untouched.
+
+Before starting applications, the session updates the D-Bus and systemd activation
+environment with its display and desktop, then refreshes any running GTK desktop
+portals. This prevents a portal left over from an earlier login from delaying
+the first browser launch. Unavailable portal services do not prevent login.
 
 ## Verification
 

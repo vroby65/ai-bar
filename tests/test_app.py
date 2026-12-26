@@ -22,6 +22,7 @@ from gi.repository import Gdk, GdkPixbuf, GdkX11, Gio, GLib, Gtk, Vte
 from ai_bar.app import (
     AiBarWindow,
     CSS,
+    EMBED_POLL_INTERVAL_MS,
     NaturalWrapBox,
     ToolNotebook,
     VolumeState,
@@ -2730,6 +2731,40 @@ class ClockLayoutTests(unittest.TestCase):
         launch.assert_called_once_with(cmd, start_new_session=True)
         socket.add_id.assert_called_once_with(20)
         self.assertEqual(window.embedded_window_xids["window:" + command_to_shell_line(cmd)], 20)
+
+    def test_slow_first_launch_is_still_embedded_after_thirty_seconds(self):
+        window = AiBarWindow.__new__(AiBarWindow)
+        socket = Mock()
+        key = "window:chrome --app=https://chatgpt.com"
+        launched_window = Mock()
+        launched_window.get_xid.return_value = 20
+        launched_window.is_skip_tasklist.return_value = False
+        window.wnck_screen = Mock()
+        window.wnck_screen.get_windows_stacked.return_value = []
+        window.own_xid = 99
+        window.terminals = {}
+        window.embedded = {key: socket}
+        window.embedded_window_xids = {}
+
+        with (
+            patch("ai_bar.app.GLib.timeout_add") as timeout_add,
+            patch("ai_bar.app.GLib.idle_add") as idle_add,
+            patch("ai_bar.app.release_x11_window", side_effect=[False, True]),
+        ):
+            window._embed_launched_window(socket, set())
+            self.assertEqual(timeout_add.call_args.args[0], EMBED_POLL_INTERVAL_MS)
+            poll = timeout_add.call_args.args[1]
+            for _ in range(30_000 // EMBED_POLL_INTERVAL_MS):
+                self.assertTrue(poll())
+            socket.add_id.assert_not_called()
+            window.wnck_screen.get_windows_stacked.return_value = [launched_window]
+            self.assertTrue(poll())
+            socket.add_id.assert_not_called()
+            self.assertFalse(poll())
+
+        socket.add_id.assert_called_once_with(20)
+        self.assertEqual(window.embedded_window_xids[key], 20)
+        idle_add.assert_called_once_with(window._focus_embedded_window, socket)
 
     def test_window_manager_releases_window_before_it_is_embedded(self):
         window = AiBarWindow.__new__(AiBarWindow)

@@ -65,7 +65,9 @@ home directory to implement repository behavior.
    available optional integrations.
 4. The terminal notebook hides its tabs. Launcher buttons provide access to pages,
    which use keys produced by `launcher_page_key` and `terminal_session_key`.
-5. The session starts `ai-bar` first and waits for its tray hosts to become ready
+5. The session imports its display and desktop into the D-Bus/systemd activation
+   environment and refreshes running GTK desktop portals before launching apps.
+   It starts `ai-bar` first and waits for its tray hosts to become ready
    before starting Openbox and its autostart applications. It then restarts the
    `ai-bar` process when needed, from either the source checkout or the installed
    command.

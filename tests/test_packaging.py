@@ -10,12 +10,20 @@ import textwrap
 import tomllib
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 class PackagingTests(unittest.TestCase):
+    def setUp(self):
+        bus = patch.dict(os.environ, {
+            "DBUS_SESSION_BUS_ADDRESS": "unix:path=/nonexistent-ai-bar-test-bus",
+        })
+        bus.start()
+        self.addCleanup(bus.stop)
+
     def test_pyproject_installs_ai_bar_command(self):
         with (ROOT / "pyproject.toml").open("rb") as handle:
             pyproject = tomllib.load(handle)
@@ -248,6 +256,59 @@ class PackagingTests(unittest.TestCase):
                 arguments_file.read_text(encoding="utf-8").strip(),
                 f"--config {config_file}",
             )
+
+    def test_session_refreshes_portals_with_current_display_before_starting_apps(self):
+        for update_status, restart_status in ((0, 0), (1, 0), (0, 1)):
+            with self.subTest(update_status=update_status, restart_status=restart_status), \
+                    tempfile.TemporaryDirectory() as temporary_directory:
+                temporary = Path(temporary_directory)
+                events = temporary / "events"
+                config = temporary / "config/ai-bar"
+                config.mkdir(parents=True)
+                (config / "config.json").write_text("{}\n")
+                scripts = {
+                    "dbus-update-activation-environment": (
+                        'printf "environment:%s:%s:%s:%s:%s:%s\\n" "$DISPLAY" "$XAUTHORITY" '
+                        '"$XDG_CURRENT_DESKTOP" "$XDG_SESSION_DESKTOP" "$DESKTOP_SESSION" '
+                        '"$*" >> "$EVENTS"\nexit "$UPDATE_STATUS"\n'
+                    ),
+                    "systemctl": (
+                        'printf "systemctl:%s\\n" "$*" >> "$EVENTS"\n'
+                        'exit "$RESTART_STATUS"\n'
+                    ),
+                    "ai-bar": 'echo ai-bar >> "$EVENTS"\ntouch "$AI_BAR_READY_FILE"\nsleep 5\n',
+                    "openbox-session": 'echo openbox >> "$EVENTS"\nsleep 0.1\n',
+                }
+                for name, body in scripts.items():
+                    executable = temporary / name
+                    executable.write_text("#!/usr/bin/env bash\n" + body)
+                    executable.chmod(0o755)
+                authority = temporary / "authority with spaces"
+                environment = dict(
+                    os.environ, PATH=f"{temporary}:/usr/bin:/bin", HOME=str(temporary),
+                    DISPLAY=":42", XAUTHORITY=str(authority), XDG_SESSION_TYPE="x11",
+                    XDG_CURRENT_DESKTOP="old-desktop", XDG_CONFIG_HOME=str(temporary / "config"),
+                    XDG_RUNTIME_DIR=str(temporary), EVENTS=str(events),
+                    UPDATE_STATUS=str(update_status), RESTART_STATUS=str(restart_status),
+                    AI_BAR_BIN=str(temporary / "ai-bar"), AI_BAR_READY_TIMEOUT="2",
+                    OPENBOX_SESSION=str(temporary / "openbox-session"),
+                    SYSTEMCTL_BIN=str(temporary / "systemctl"), POLKIT_AUTH_AGENT="/bin/true",
+                )
+                subprocess.run(
+                    ["bash", ROOT / "scripts/ai-bar-openbox-session"],
+                    env=environment, check=True, timeout=5,
+                )
+                expected = [
+                    f"environment::42:{authority}:Openbox:ai-bar-openbox:ai-bar-openbox:"
+                    "--systemd DISPLAY XAUTHORITY DESKTOP_SESSION XDG_CURRENT_DESKTOP "
+                    "XDG_SESSION_DESKTOP XDG_SESSION_TYPE",
+                ]
+                if update_status == 0:
+                    expected.append(
+                        "systemctl:--user try-restart xdg-desktop-portal-gtk.service "
+                        "xdg-desktop-portal.service"
+                    )
+                self.assertEqual(events.read_text().splitlines(), expected + ["ai-bar", "openbox"])
 
     def test_session_starts_openbox_only_after_ai_bar_tray_is_ready(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
