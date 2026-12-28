@@ -126,6 +126,8 @@ the router at `http://192.168.178.1/` and the local dashboard at
 `http://127.0.0.1:8090/` in dedicated Chrome app windows.
 Speedometer 2 opens the [BrowserBench Speedometer 2.0 benchmark](https://browserbench.org/Speedometer2.0/)
 in a dedicated Chrome app window.
+Cruscotto PC opens the installed `cruscotto-pc` application maximized on the
+rightmost monitor (or the only monitor on a single-screen setup).
 The public IP is fetched from `https://api.ipify.org` in the background at startup and
 every minute. Its color reflects the HTTPS response time, including connection
 setup: green up to 200 ms, yellow up to 800 ms, red above 800 ms or on failure.

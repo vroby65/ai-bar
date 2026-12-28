@@ -625,11 +625,12 @@ class ClockLayoutTests(unittest.TestCase):
         window = AiBarWindow.__new__(AiBarWindow)
         window.config = default_config()
         window._launch = Mock()
+        window._launch_cruscotto = Mock()
         clock = window._build_clock()
         self.addCleanup(clock.destroy)
         items = window.public_ip_menu.get_children()
         self.assertEqual([item.get_label() for item in items],
-                         ["LibreSpeed", "Speedometer 2", "FRITZ!Box", "FritzMonitor"])
+                         ["LibreSpeed", "Speedometer 2", "FRITZ!Box", "FritzMonitor", "Cruscotto PC"])
         for item in items:
             item.activate()
         self.assertEqual(window._launch.call_args_list, [
@@ -638,6 +639,7 @@ class ClockLayoutTests(unittest.TestCase):
             call(["google-chrome", "--app=http://192.168.178.1/"]),
             call(["google-chrome", "--app=http://127.0.0.1:8090/"]),
         ])
+        window._launch_cruscotto.assert_called_once_with()
 
     @unittest.skipIf(X is None, "python-xlib not available")
     @patch("ai_bar.app.GLib.timeout_add_seconds")
@@ -3507,6 +3509,46 @@ class ClockLayoutTests(unittest.TestCase):
             return_value=xrandr_output,
         ):
             self.assertIs(window._find_monitor("DP-1"), secondary)
+
+    def test_cruscotto_targets_rightmost_monitor_by_position_not_index(self):
+        window = self._window_with_monitors(None)
+        window._launch = Mock()
+        left = self._monitor(0, 0, 1920, 1080)
+        right = self._monitor(1920, 299, 1080, 1920)
+        with patch("ai_bar.app.Gdk.Display.get_default",
+                   return_value=self._display(right, left)):
+            window._launch_cruscotto()
+        window._launch.assert_called_once_with(
+            ["cruscotto-pc"], maximized=True,
+            area=right.get_workarea(), window_title="Cruscotto PC")
+
+    def test_cruscotto_works_on_single_monitor(self):
+        window = self._window_with_monitors(None)
+        window._launch = Mock()
+        only = self._monitor(0, 0, 1920, 1080)
+        with patch("ai_bar.app.Gdk.Display.get_default",
+                   return_value=self._display(only)):
+            window._launch_cruscotto()
+        window._launch.assert_called_once_with(
+            ["cruscotto-pc"], maximized=True,
+            area=only.get_workarea(), window_title="Cruscotto PC")
+
+    def test_targeted_launch_ignores_unrelated_windows_and_accepts_existing(self):
+        dashboard = Mock()
+        dashboard.get_name.return_value = "Cruscotto PC"
+        dashboard.get_xid.return_value = 10
+        unrelated = Mock()
+        unrelated.get_name.return_value = "Other app"
+        unrelated.get_xid.return_value = 20
+        with patch("ai_bar.app.place_window") as place:
+            self.assertFalse(maximize_launched_window(
+                [unrelated], {10}, unrelated, 99, 99,
+                window_title="Cruscotto PC"))
+            place.assert_not_called()
+            self.assertTrue(maximize_launched_window(
+                [dashboard, unrelated], {10}, unrelated, 99, 99,
+                window_title="Cruscotto PC"))
+            place.assert_called_once_with(dashboard, None, True)
 
     def test_launch_area_is_off_by_default(self):
         # Unset means the window manager keeps deciding, so existing setups

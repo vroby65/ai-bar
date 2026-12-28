@@ -465,7 +465,17 @@ def maximize_launched_window(
     own_xid: int | None,
     area: Any | None = None,
     maximize: bool = True,
+    window_title: str | None = None,
 ) -> bool:
+    # A named, single-instance app can already be open. Never move an
+    # unrelated window that happens to appear while that app starts.
+    if window_title is not None:
+        for window in reversed(windows):
+            if int(window.get_xid()) != own_xid and window.get_name() == window_title:
+                place_window(window, area, maximize)
+                return True
+        return False
+
     for window in reversed(windows):
         xid = int(window.get_xid())
         if xid != own_xid and xid not in existing_xids:
@@ -1441,6 +1451,9 @@ class AiBarWindow(Gtk.Window):
             item = Gtk.MenuItem(label=label)
             item.connect("activate", lambda _item, args: self._launch(args), command)
             self.public_ip_menu.append(item)
+        dashboard_item = Gtk.MenuItem(label="Cruscotto PC")
+        dashboard_item.connect("activate", lambda _item: self._launch_cruscotto())
+        self.public_ip_menu.append(dashboard_item)
         self.public_ip_menu.attach_to_widget(self.public_ip_link, None)
         self.public_ip_link.connect("button-press-event", self._on_public_ip_button_press)
         self.clock_details.pack_start(self.public_ip_link, False, False, 0)
@@ -3207,12 +3220,24 @@ class AiBarWindow(Gtk.Window):
         handler = window.connect("state-changed", place_after_unmaximize)
         window.unmaximize()
 
-    def _launch(self, command: str | list[str], maximized: bool = False) -> None:
+    def _launch_cruscotto(self) -> None:
+        display = Gdk.Display.get_default()
+        # Monitor indices need not match physical left-to-right order.
+        monitors = [display.get_monitor(i) for i in range(display.get_n_monitors())]
+        monitor = max(monitors, key=lambda m: m.get_geometry().x, default=None)
+        self._launch(
+            ["cruscotto-pc"], maximized=True,
+            area=monitor.get_workarea() if monitor is not None else None,
+            window_title="Cruscotto PC",
+        )
+
+    def _launch(self, command: str | list[str], maximized: bool = False, *,
+                area: Any | None = None, window_title: str | None = None) -> None:
         existing_xids: set[int] | None = None
         previous_active_xid: int | None = None
         # A window that is not maximized still has to be followed when a launch
         # monitor is set, otherwise it opens behind the panel just the same.
-        launch_area = self._launch_area()
+        launch_area = area if area is not None else self._launch_area()
         if (maximized or launch_area is not None) and self.wnck_screen is not None:
             try:
                 self.wnck_screen.force_update()
@@ -3249,6 +3274,7 @@ class AiBarWindow(Gtk.Window):
                         self.own_xid,
                         launch_area,
                         maximized,
+                        window_title,
                     ):
                         return False
                 except Exception as exc:
