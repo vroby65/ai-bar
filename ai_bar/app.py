@@ -50,7 +50,7 @@ except Exception:  # pragma: no cover - exercised only on systems without Secret
     Secret = None
 
 try:
-    from Xlib import X, XK, display as xlib_display
+    from Xlib import X, XK, Xcursorfont, Xutil, display as xlib_display
     from Xlib.ext import record
     from Xlib.protocol import event as xlib_event, rq
 except Exception:  # pragma: no cover - exercised only on systems without python-xlib.
@@ -72,6 +72,9 @@ WINDOW_LIST_REFRESH_SECONDS = 2
 WINDOW_ICON_SIZE = 20
 PANEL_ANIMATION_INTERVAL_MS = 16
 PANEL_ANIMATION_MIN_STEP = 18
+TILE_GAP = 5
+TILE_FRAME_SETTLE_MS = 50
+TILE_GEOMETRY_SETTLE_SECONDS = 0.3
 VOLUME_UPDATE_DELAY_MS = 120
 LAUNCH_MAXIMIZE_INTERVAL_MS = 100
 LAUNCH_MAXIMIZE_ATTEMPTS = 50
@@ -390,33 +393,95 @@ def centered_position(area: Any, width: int, height: int) -> tuple[int, int]:
     return x, y
 
 
-def spiral_rectangles(area: Any, count: int) -> list[tuple[int, int, int, int]]:
-    rectangles = []
+@dataclass(frozen=True)
+class SpiralDivider:
+    geometry: tuple[int, int, int, int]
+    direction: int
+    size: int
+    available: int
+    limits: tuple[int, int]
+
+
+def spiral_layout(
+    area: Any, minimums: list[tuple[int, int]], ratios: dict[int, float],
+) -> tuple[list[tuple[int, int, int, int]], list[SpiralDivider]]:
+    if not minimums:
+        return [], []
     x, y, width, height = area.x, area.y, area.width, area.height
     start_direction = 1 if width < height else 0
-    for index in range(max(0, count - 1)):
-        direction = (start_direction + index) % 4
-        if direction == 0:
-            split = width // 2
-            rectangles.append((x, y, split, height))
-            x += split
-            width -= split
-        elif direction == 1:
-            split = height // 2
-            rectangles.append((x, y, width, split))
-            y += split
-            height -= split
-        elif direction == 2:
-            split = width // 2
-            rectangles.append((x + width - split, y, split, height))
-            width -= split
+    directions = [(start_direction + index) % 4 for index in range(len(minimums) - 1)]
+
+    # Each split sets one window aside and leaves the rest in the other half.
+    # Work backwards to find how much space the remaining windows need.
+    required = minimums.copy()
+    for index in reversed(range(len(directions))):
+        own_width, own_height = minimums[index]
+        rest_width, rest_height = required[index + 1]
+        if directions[index] % 2 == 0:
+            required[index] = own_width + TILE_GAP + rest_width, max(own_height, rest_height)
         else:
-            split = height // 2
-            rectangles.append((x, y + height - split, width, split))
-            height -= split
-    if count > 0:
-        rectangles.append((x, y, width, height))
-    return rectangles
+            required[index] = max(own_width, rest_width), own_height + TILE_GAP + rest_height
+
+    rectangles = []
+    dividers = []
+    for index, direction in enumerate(directions):
+        axis = direction % 2
+        span = (width, height)[axis]
+        gap = min(TILE_GAP, max(0, span - 2))
+        available = span - gap
+        size = round(available * ratios[index]) if index in ratios else available // 2
+        low = minimums[index][axis]
+        high = available - required[index + 1][axis]
+        if low <= high:
+            size = max(low, min(high, size))
+        else:
+            # Oversubscribed layouts still get the usual initial placement.
+            low = high = size
+
+        if direction == 0:
+            rectangles.append((x, y, size, height))
+            divider = (x + size, y, gap, height)
+            x += size + gap
+            width -= size + gap
+        elif direction == 1:
+            rectangles.append((x, y, width, size))
+            divider = (x, y + size, width, gap)
+            y += size + gap
+            height -= size + gap
+        elif direction == 2:
+            rectangles.append((x + width - size, y, size, height))
+            divider = (x + width - size - gap, y, gap, height)
+            width -= size + gap
+        else:
+            rectangles.append((x, y + height - size, width, size))
+            divider = (x, y + height - size - gap, width, gap)
+            height -= size + gap
+        dividers.append(SpiralDivider(divider, direction, size, available, (low, high)))
+
+    rectangles.append((x, y, width, height))
+    return rectangles, dividers
+
+
+def spiral_rectangles(area: Any, count: int) -> list[tuple[int, int, int, int]]:
+    return spiral_layout(area, [(0, 0)] * count, {})[0]
+
+
+def spiral_minimum_sizes(display: Any, windows: list[Any]) -> list[tuple[int, int]]:
+    minimums = [(80, 60)] * len(windows)
+    for index, window in enumerate(windows):
+        client = display.create_resource_object("window", window.get_xid())
+        try:
+            hints = client.get_wm_normal_hints()
+        except Exception:
+            continue  # The window may have disappeared while gathering the layout.
+        if hints is not None and hints.flags & Xutil.PMinSize:
+            _, _, width, height = window.get_geometry()
+            _, _, client_width, client_height = window.get_client_window_geometry()
+            minimums[index] = (
+                max(80, hints.min_width + max(0, width - client_width)),
+                max(60, hints.min_height + max(0, height - client_height)),
+            )
+    return minimums
 
 
 def place_window(window: Any, area: Any | None, maximize: bool) -> None:
@@ -488,6 +553,143 @@ class VolumeState:
 class BatteryState:
     percent: int
     status: str
+
+
+class SpiralTiling:
+    def __init__(
+        self, panel: AiBarWindow, windows: list[Any], workarea: Any, mask: Any,
+    ) -> None:
+        self.panel = panel
+        self.windows = windows
+        self.workarea = workarea
+        self.mask = mask
+        self.display = xlib_display.Display()
+        self.io_watch: int | None = None
+        self.minimums = spiral_minimum_sizes(self.display, windows)
+        self.ratios: dict[int, float] = {}
+        self.rectangles, self.dividers = spiral_layout(workarea, self.minimums, self.ratios)
+        self.handles: list[Any] = []
+        self.signals: list[tuple[Any, int]] = []
+        self.drag: tuple[int, float, SpiralDivider] | None = None
+        self.ignore_geometry_until = time.monotonic() + TILE_GEOMETRY_SETTLE_SECONDS
+
+    def start(self) -> None:
+        for window, rectangle in zip(self.windows, self.rectangles):
+            self.panel._place_spiral_window(window, self.mask, rectangle)
+        # Input-only X11 windows let the entire gap receive pointer events
+        # without requiring a compositor or painting over the desktop.
+        root = self.display.screen().root
+        font = self.display.open_font("cursor")
+        cursors = [
+            font.create_glyph_cursor(font, shape, shape + 1, (0, 0, 0), (65535, 65535, 65535))
+            for shape in (Xcursorfont.sb_h_double_arrow, Xcursorfont.sb_v_double_arrow)
+        ]
+        for divider in self.dividers:
+            handle = root.create_window(
+                0, 0, 1, 1, 0, 0, X.InputOnly, X.CopyFromParent,
+                override_redirect=True, cursor=cursors[divider.direction % 2],
+                event_mask=X.ButtonPressMask | X.ButtonReleaseMask | X.PointerMotionMask,
+            )
+            self.handles.append(handle)
+        for cursor in cursors:
+            cursor.free()
+        font.close()
+        self.io_watch = GLib.io_add_watch(
+            self.display.fileno(), GLib.PRIORITY_DEFAULT, GLib.IO_IN, self._pointer_events,
+        )
+
+        screen = self.panel.wnck_screen
+        self._watch(screen, "window-closed", self._window_closed)
+        self._watch(screen, "active-workspace-changed", self.destroy)
+        self._watch(screen, "active-window-changed", self._sync_handles)
+        self._watch(self.panel.get_screen(), "monitors-changed", self.destroy)
+        for window in self.windows:
+            self._watch(window, "workspace-changed", self.destroy)
+            self._watch(window, "geometry-changed", self._geometry_changed)
+            self._watch(window, "state-changed", self._state_changed)
+        self._sync_handles()
+
+    def _watch(self, source: Any, signal_name: str, callback: Callable[..., Any]) -> None:
+        self.signals.append((source, source.connect(signal_name, callback)))
+
+    def destroy(self, *_args: Any) -> None:
+        for source, handler in self.signals:
+            source.disconnect(handler)
+        self.signals.clear()
+        if self.io_watch is not None:
+            GLib.source_remove(self.io_watch)
+            self.io_watch = None
+        self.handles.clear()
+        if self.display is not None:
+            self.display.close()
+            self.display = None
+        self.drag = None
+        if self.panel.spiral_tiling is self:
+            self.panel.spiral_tiling = None
+
+    def _window_closed(self, _screen: Any, window: Any) -> None:
+        if window in self.windows:
+            self.destroy()
+
+    def _geometry_changed(self, _window: Any) -> None:
+        if time.monotonic() >= self.ignore_geometry_until:
+            self.destroy()
+
+    def _state_changed(self, window: Any, _changed: Any, _state: Any) -> None:
+        if window.is_minimized() or window.is_fullscreen() or (
+            time.monotonic() >= self.ignore_geometry_until
+            and (window.is_maximized_horizontally() or window.is_maximized_vertically())
+        ):
+            self.destroy()
+
+    def _sync_handles(self, *_args: Any) -> None:
+        active = self.panel.wnck_screen.get_active_window()
+        visible = active is None or active in self.windows or active.get_xid() == self.panel.own_xid
+        if not visible:
+            self.drag = None
+        for handle, divider in zip(self.handles, self.dividers):
+            if not visible or divider.limits[0] >= divider.limits[1]:
+                handle.unmap()
+                continue
+            x, y, width, height = divider.geometry
+            handle.configure(x=x, y=y, width=width, height=height, stack_mode=X.Above)
+            handle.map()
+        self.display.flush()
+
+    def _pointer_events(self, _fd: int, _condition: GLib.IOCondition) -> bool:
+        while self.display.pending_events():
+            event = self.display.next_event()
+            if event.type == X.ButtonPress and event.detail == 1:
+                index = self.handles.index(event.window)
+                divider = self.dividers[index]
+                pointer = event.root_x if divider.direction % 2 == 0 else event.root_y
+                self.drag = index, pointer, divider
+            elif event.type == X.MotionNotify and self.drag is not None:
+                self._resize(event.root_x, event.root_y)
+            elif event.type == X.ButtonRelease and event.detail == 1 and self.drag is not None:
+                self._resize(event.root_x, event.root_y)
+                self.drag = None
+        return True
+
+    def _resize(self, root_x: int, root_y: int) -> None:
+        index, origin, divider = self.drag
+        pointer = root_x if divider.direction % 2 == 0 else root_y
+        delta = round(pointer - origin)
+        if divider.direction >= 2:
+            delta = -delta
+        low, high = divider.limits
+        size = max(low, min(high, divider.size + delta))
+        if size == self.dividers[index].size:
+            return
+
+        self.ratios[index] = size / divider.available
+        rectangles, self.dividers = spiral_layout(self.workarea, self.minimums, self.ratios)
+        self.ignore_geometry_until = time.monotonic() + TILE_GEOMETRY_SETTLE_SECONDS
+        for window, previous, rectangle in zip(self.windows, self.rectangles, rectangles):
+            if previous != rectangle:
+                window.set_geometry(Wnck.WindowGravity.STATIC, self.mask, *rectangle)
+        self.rectangles = rectangles
+        self._sync_handles()
 
 
 class RecordingAreaSelector(Gtk.Dialog):
@@ -1223,6 +1425,7 @@ class AiBarWindow(Gtk.Window):
         self.favicon_fetched: set[str] = set()
         self.terminal_notebook: Gtk.Notebook | None = None
         self.wnck_screen: Any = None
+        self.spiral_tiling: SpiralTiling | None = None
         self.window_flow: Gtk.FlowBox | None = None
         self.window_children: list[Gtk.FlowBoxChild] = []
         self.window_list_signature: tuple[tuple[int, str, str, bool], ...] = ()
@@ -2406,6 +2609,8 @@ class AiBarWindow(Gtk.Window):
         return False
 
     def _on_destroy(self, _window: Gtk.Window) -> None:
+        if getattr(self, "spiral_tiling", None) is not None:
+            self.spiral_tiling.destroy()
         self._stop_screen_recording(wait=True)
         if self.volume_update_timeout_id is not None:
             GLib.source_remove(self.volume_update_timeout_id)
@@ -2934,17 +3139,40 @@ class AiBarWindow(Gtk.Window):
                 | Wnck.WindowMoveResizeMask.WIDTH
                 | Wnck.WindowMoveResizeMask.HEIGHT
             )
-            for window, rectangle in zip(
-                windows, spiral_rectangles(workarea, len(windows))
+            if getattr(self, "spiral_tiling", None) is not None:
+                self.spiral_tiling.destroy()
+            if (
+                len(windows) >= 2 and xlib_display is not None
+                and isinstance(Gdk.Display.get_default(), GdkX11.X11Display)
             ):
-                window.unmaximize()
-                window.set_geometry(
-                    Wnck.WindowGravity.CURRENT,
-                    mask,
-                    *rectangle,
-                )
+                self.spiral_tiling = SpiralTiling(self, windows, workarea, mask)
+                self.spiral_tiling.start()
+            else:
+                for window, rectangle in zip(
+                    windows, spiral_rectangles(workarea, len(windows))
+                ):
+                    self._place_spiral_window(window, mask, rectangle)
         except Exception as exc:
             print(f"ai-bar: could not tile the windows: {exc}", file=sys.stderr)
+
+    def _place_spiral_window(self, window: Any, mask: Any, rectangle: tuple[int, int, int, int]) -> None:
+        maximized = Wnck.WindowState.MAXIMIZED_HORIZONTALLY | Wnck.WindowState.MAXIMIZED_VERTICALLY
+        if not window.get_state() & maximized:
+            window.set_geometry(Wnck.WindowGravity.STATIC, mask, *rectangle)
+            return
+
+        # Wnck uses the current frame extents to translate the requested size.
+        # Wait until Openbox has restored the frame before placing the window.
+        def place_after_unmaximize(window: Any, _changed: Any, state: Any) -> None:
+            if not state & maximized:
+                window.disconnect(handler)
+                GLib.timeout_add(
+                    TILE_FRAME_SETTLE_MS, window.set_geometry,
+                    Wnck.WindowGravity.STATIC, mask, *rectangle, priority=GLib.PRIORITY_LOW,
+                )
+
+        handler = window.connect("state-changed", place_after_unmaximize)
+        window.unmaximize()
 
     def _launch(self, command: str | list[str], maximized: bool = False) -> None:
         existing_xids: set[int] | None = None

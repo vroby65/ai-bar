@@ -25,6 +25,7 @@ from ai_bar.app import (
     ToolNotebook,
     VolumeState,
     RecordingAreaSelector,
+    SpiralTiling,
     WindowInfo,
     Wnck,
     X,
@@ -53,6 +54,7 @@ from ai_bar.app import (
     same_origin,
     set_system_muted,
     set_system_volume,
+    spiral_layout,
     spiral_rectangles,
     terminal_argv,
     terminal_session_key,
@@ -1168,10 +1170,10 @@ class ClockLayoutTests(unittest.TestCase):
         self.assertEqual(
             spiral_rectangles(area, 4),
             [
-                (400, 0, 400, 600),
-                (800, 0, 400, 300),
-                (1000, 300, 200, 300),
-                (800, 300, 200, 300),
+                (400, 0, 397, 600),
+                (802, 0, 398, 297),
+                (1004, 302, 196, 298),
+                (802, 302, 197, 298),
             ],
         )
 
@@ -1181,19 +1183,69 @@ class ClockLayoutTests(unittest.TestCase):
         self.assertEqual(
             spiral_rectangles(area, 4),
             [
-                (400, 0, 600, 400),
-                (700, 400, 300, 400),
-                (400, 600, 300, 200),
-                (400, 400, 300, 200),
+                (400, 0, 600, 397),
+                (703, 402, 297, 398),
+                (400, 604, 298, 196),
+                (400, 402, 298, 197),
             ],
         )
 
+    def test_dragging_first_spiral_divider_resizes_both_sides(self):
+        area = SimpleNamespace(x=400, y=0, width=800, height=600)
+        minimums = [(200, 80), (260, 100), (160, 120)]
+        rectangles, dividers = spiral_layout(area, minimums, {0: 0.9})
+
+        self.assertEqual(rectangles, [
+            (400, 0, 535, 600),
+            (940, 0, 260, 297),
+            (940, 302, 260, 298),
+        ])
+        self.assertEqual(dividers[0].geometry, (935, 0, 5, 600))
+        self.assertEqual(dividers[0].limits, (200, 535))
+
+    def test_dragging_an_inner_spiral_divider_preserves_outer_split(self):
+        area = SimpleNamespace(x=0, y=0, width=600, height=800)
+        rectangles, dividers = spiral_layout(area, [(100, 100)] * 3, {1: 0.7})
+
+        self.assertEqual(rectangles, [
+            (0, 0, 600, 397),
+            (184, 402, 416, 398),
+            (0, 402, 179, 398),
+        ])
+        self.assertEqual(dividers[1].geometry, (179, 402, 5, 398))
+        self.assertEqual(dividers[1].direction, 2)
+
+    @unittest.skipIf(xlib_display is None, "python-xlib not available")
+    def test_spiral_dividers_accept_input_along_the_full_gap_without_drawing(self):
+        panel = Gtk.Window()
+        panel.own_xid = 99
+        panel.wnck_screen = Mock()
+        panel.wnck_screen.get_active_window.return_value = None
+        panel._place_spiral_window = Mock()
+        panel.show()
+        self.addCleanup(panel.destroy)
+        area = SimpleNamespace(x=0, y=0, width=800, height=600)
+        windows = [Mock() for _ in range(3)]
+        with patch("ai_bar.app.spiral_minimum_sizes", return_value=[(80, 60)] * 3):
+            tiling = SpiralTiling(panel, windows, area, 15)
+        panel.spiral_tiling = tiling
+        self.addCleanup(tiling.destroy)
+        tiling.start()
+        for handle, divider in zip(tiling.handles, tiling.dividers):
+            with self.subTest(direction=divider.direction):
+                info = handle.get_geometry()
+                self.assertEqual((info.x, info.y, info.width, info.height), divider.geometry)
+                self.assertEqual(handle.get_attributes().win_class, X.InputOnly)
+
     def test_spiral_tiling_moves_only_normal_windows_on_the_panel_monitor(self):
         class Window:
-            def __init__(self, xid, geometry, *, minimized=False):
+            def __init__(self, xid, geometry, *, minimized=False, state=0):
                 self.xid = xid
                 self.geometry = geometry
                 self.minimized = minimized
+                self.state = state
+                self.connect = Mock(return_value=12)
+                self.disconnect = Mock()
                 self.unmaximize = Mock()
                 self.set_geometry = Mock()
 
@@ -1218,8 +1270,11 @@ class ClockLayoutTests(unittest.TestCase):
             def get_geometry(self):
                 return self.geometry
 
+            def get_state(self):
+                return self.state
+
         left = Window(10, (500, 100, 400, 400))
-        topmost = Window(20, (900, 100, 400, 400))
+        topmost = Window(20, (900, 100, 400, 400), state=3)
         minimized = Window(30, (600, 100, 400, 400), minimized=True)
         other_monitor = Window(40, (2100, 100, 400, 400))
         screen = Mock()
@@ -1237,15 +1292,30 @@ class ClockLayoutTests(unittest.TestCase):
         )
         wnck = SimpleNamespace(
             WindowType=SimpleNamespace(NORMAL="normal"),
-            WindowGravity=SimpleNamespace(CURRENT=0),
+            WindowGravity=SimpleNamespace(STATIC=10),
             WindowMoveResizeMask=SimpleNamespace(X=1, Y=2, WIDTH=4, HEIGHT=8),
+            WindowState=SimpleNamespace(MAXIMIZED_HORIZONTALLY=1, MAXIMIZED_VERTICALLY=2),
         )
 
-        with patch("ai_bar.app.Wnck", wnck):
+        with (
+            patch("ai_bar.app.Wnck", wnck),
+            patch("ai_bar.app.Gdk.Display.get_default", return_value=None),
+            patch("ai_bar.app.GLib.timeout_add") as timeout_add,
+        ):
             window._tile_windows_spiral()
+            topmost.unmaximize.assert_called_once()
+            topmost.set_geometry.assert_not_called()
+            signal, on_state_changed = topmost.connect.call_args.args
+            self.assertEqual(signal, "state-changed")
+            on_state_changed(topmost, 1, 2)
+            timeout_add.assert_not_called()
+            on_state_changed(topmost, 2, 0)
 
-        topmost.set_geometry.assert_called_once_with(0, 15, 400, 0, 760, 1080)
-        left.set_geometry.assert_called_once_with(0, 15, 1160, 0, 760, 1080)
+        topmost.disconnect.assert_called_once_with(12)
+        timeout_add.assert_called_once_with(
+            50, topmost.set_geometry, 10, 15, 400, 0, 757, 1080, priority=GLib.PRIORITY_LOW,
+        )
+        left.set_geometry.assert_called_once_with(10, 15, 1162, 0, 758, 1080)
         minimized.set_geometry.assert_not_called()
         other_monitor.set_geometry.assert_not_called()
 
@@ -1278,6 +1348,9 @@ class ClockLayoutTests(unittest.TestCase):
             def get_geometry(self):
                 return self.geometry
 
+            def get_state(self):
+                return 0
+
         left = Window(10, (500, 100, 400, 400))
         focused = Window(20, (2200, 100, 400, 400))
         right = Window(30, (2600, 100, 400, 400))
@@ -1287,7 +1360,7 @@ class ClockLayoutTests(unittest.TestCase):
         screen.get_windows_stacked.return_value = [left, focused, right]
         right_monitor = SimpleNamespace(
             get_geometry=lambda: SimpleNamespace(x=1920, y=0, width=1080, height=1080),
-            get_workarea=lambda: SimpleNamespace(x=1920, y=0, width=1080, height=1080)
+            get_workarea=lambda: SimpleNamespace(x=1925, y=5, width=1070, height=1070)
         )
         display = SimpleNamespace(get_monitor_at_point=Mock(return_value=right_monitor))
         window = AiBarWindow.__new__(AiBarWindow)
@@ -1301,8 +1374,9 @@ class ClockLayoutTests(unittest.TestCase):
         )
         wnck = SimpleNamespace(
             WindowType=SimpleNamespace(NORMAL="normal"),
-            WindowGravity=SimpleNamespace(CURRENT=0),
+            WindowGravity=SimpleNamespace(STATIC=10),
             WindowMoveResizeMask=SimpleNamespace(X=1, Y=2, WIDTH=4, HEIGHT=8),
+            WindowState=SimpleNamespace(MAXIMIZED_HORIZONTALLY=1, MAXIMIZED_VERTICALLY=2),
         )
 
         with patch("ai_bar.app.Wnck", wnck), patch(
@@ -1311,8 +1385,8 @@ class ClockLayoutTests(unittest.TestCase):
             window._tile_windows_spiral()
 
         display.get_monitor_at_point.assert_called_once_with(2400, 300)
-        right.set_geometry.assert_called_once_with(0, 15, 1920, 0, 540, 1080)
-        focused.set_geometry.assert_called_once_with(0, 15, 2460, 0, 540, 1080)
+        right.set_geometry.assert_called_once_with(10, 15, 1925, 5, 532, 1070)
+        focused.set_geometry.assert_called_once_with(10, 15, 2462, 5, 533, 1070)
         left.set_geometry.assert_not_called()
 
     def test_configuration_assistant_command_uses_active_config(self):
