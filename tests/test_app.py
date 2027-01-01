@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from types import SimpleNamespace
 from pathlib import Path
-from unittest.mock import Mock, call, patch
+from unittest.mock import Mock, call, mock_open, patch
 
 import gi
 
@@ -2186,6 +2186,36 @@ class ClockLayoutTests(unittest.TestCase):
 
         group.destroy()
 
+    def test_tools_header_shows_and_refreshes_resource_usage(self):
+        window = AiBarWindow.__new__(AiBarWindow)
+        with (
+            patch("ai_bar.app.Path.open", mock_open(
+                read_data="cpu 30 0 10 60 0 0 0 0 5 0\n"
+            )) as stat,
+            patch("ai_bar.app.Path.read_text",
+                  return_value="MemTotal: 1000 kB\nMemAvailable: 600 kB\n") as meminfo,
+            patch("ai_bar.app.shutil.disk_usage", return_value=(110, 75, 25)) as disk_usage,
+            patch("ai_bar.app.GLib.timeout_add_seconds", return_value=42) as timeout,
+            patch("ai_bar.app.GLib.source_remove") as remove,
+        ):
+            group = window._build_launcher_group({"title": "Tools"})
+            try:
+                header = group.get_children()[0]
+                self.assertEqual([label.get_text() for label in header.get_children()],
+                                 ["Tools", "CPU —", "RAM 40%", "Disco 75%"])
+                interval, refresh = timeout.call_args.args
+                self.assertEqual(interval, 2)
+                stat.return_value.readline.return_value = "cpu 45 0 15 135 5 0 0 0 10 0\n"
+                meminfo.return_value = "MemTotal: 1000 kB\nMemAvailable: 450 kB\n"
+                disk_usage.return_value = (110, 80, 20)
+                self.assertTrue(refresh())
+                self.assertEqual([label.get_text() for label in header.get_children()],
+                                 ["Tools", "CPU 20%", "RAM 55%", "Disco 80%"])
+                disk_usage.assert_called_with("/")
+            finally:
+                group.destroy()
+            remove.assert_called_once_with(42)
+
     def test_titled_launcher_group_keeps_button_labels(self):
         window = AiBarWindow.__new__(AiBarWindow)
         window.launcher_buttons = {}
@@ -4046,7 +4076,8 @@ class DetachTests(unittest.TestCase):
             ],
         )
         tools = children[3]
-        self.assertEqual(tools.get_children()[0].get_text(), "Tools")
+        tools_header = tools.get_children()[0]
+        self.assertEqual(tools_header.get_children()[0].get_text(), "Tools")
         tool_area = children[-2]
         self.assertIsInstance(tool_area, Gtk.Overlay)
         self.assertIs(tool_area.get_child(), window.terminal_notebook)

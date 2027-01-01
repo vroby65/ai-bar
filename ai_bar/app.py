@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import signal
 import socket
 import subprocess
@@ -1179,6 +1180,12 @@ CSS = """
   color: #9ea7ac;
   font-size: 11px;
   font-weight: 700;
+  margin-top: 2px;
+}
+
+.resource-usage {
+  color: #c9d1d6;
+  font-size: 11px;
   margin-top: 2px;
 }
 
@@ -2535,7 +2542,13 @@ class AiBarWindow(Gtk.Window):
             label = Gtk.Label(label=str(title))
             label.set_xalign(0)
             label.get_style_context().add_class("section-title")
-            box.pack_start(label, False, False, 0)
+            if title == "Tools":
+                header = NaturalWrapBox(spacing=8)
+                header.add(label)
+                self._add_resource_indicators(header)
+                box.pack_start(header, False, False, 0)
+            else:
+                box.pack_start(label, False, False, 0)
 
         buttons = [button for button in group.get("buttons", []) if button.get("target") is not None]
         flow = Gtk.FlowBox()
@@ -2573,6 +2586,53 @@ class AiBarWindow(Gtk.Window):
 
         box.pack_start(flow, False, False, 0)
         return box
+
+    def _add_resource_indicators(self, header: NaturalWrapBox) -> None:
+        labels = []
+        for name, tooltip in (
+            ("CPU", "Utilizzo della CPU"),
+            ("RAM", "Memoria RAM occupata"),
+            ("Disco", "Spazio occupato sul filesystem di sistema (/)"),
+        ):
+            label = Gtk.Label(xalign=0, width_chars=len(name) + 5)
+            label.set_tooltip_text(tooltip)
+            label.get_style_context().add_class("resource-usage")
+            header.add(label)
+            labels.append((name, label))
+
+        previous_cpu = None
+
+        def refresh() -> bool:
+            nonlocal previous_cpu
+            with Path("/proc/stat").open() as stat:
+                cpu = [int(value) for value in stat.readline().split()[1:9]]
+            total, idle = sum(cpu), cpu[3] + cpu[4]
+            cpu_usage = "—"
+            if previous_cpu is not None:
+                total_delta = total - previous_cpu[0]
+                idle_delta = idle - previous_cpu[1]
+                if total_delta > 0:
+                    cpu_usage = f"{min(1, max(0, 1 - idle_delta / total_delta)):.0%}"
+            previous_cpu = total, idle
+
+            memory = dict(
+                line.split(":", 1) for line in Path("/proc/meminfo").read_text().splitlines()
+            )
+            total_ram = int(memory["MemTotal"].split()[0])
+            available_ram = int(memory["MemAvailable"].split()[0])
+            _total_disk, used_disk, free_disk = shutil.disk_usage("/")
+            usage = (
+                cpu_usage,
+                f"{1 - available_ram / total_ram:.0%}",
+                f"{used_disk / (used_disk + free_disk):.0%}",
+            )
+            for (name, label), value in zip(labels, usage):
+                label.set_text(f"{name} {value}")
+            return True
+
+        refresh()
+        timeout_id = GLib.timeout_add_seconds(2, refresh)
+        header.connect("destroy", lambda _header: GLib.source_remove(timeout_id))
 
     def _drop_launcher(
         self, button: Gtk.Button, context: Gdk.DragContext, _x: int, _y: int,

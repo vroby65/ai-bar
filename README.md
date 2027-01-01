@@ -78,6 +78,9 @@ the desktop application menu or a terminal opened by Openbox.
 
 ## Usage
 
+The Tools heading shows CPU utilization, RAM usage, and used disk space on the
+root filesystem (`/`). The percentages refresh every two seconds.
+
 After installation:
 
 ```bash
