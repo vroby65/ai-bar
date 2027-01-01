@@ -43,6 +43,16 @@ export DESKTOP_SESSION="ai-bar-openbox"
 export XDG_CURRENT_DESKTOP="Openbox"
 export XDG_SESSION_DESKTOP="ai-bar-openbox"
 
+if command -v dbus-update-activation-environment >/dev/null 2>&1; then
+    if dbus-update-activation-environment --systemd DISPLAY XAUTHORITY \
+        DESKTOP_SESSION XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE >/dev/null 2>&1; then
+        # The GTK backend may have stopped at logout. Queue a fresh start
+        # without waiting for either portal to finish before launching the desktop.
+        "$SYSTEMCTL_BIN" --user --no-block restart xdg-desktop-portal-gtk.service \
+            xdg-desktop-portal.service >/dev/null 2>&1 || true
+    fi
+fi
+
 start_polkit_agent() {
     if [ -n "$POLKIT_AUTH_AGENT" ] && [ -x "$POLKIT_AUTH_AGENT" ]; then
         "$POLKIT_AUTH_AGENT" >/dev/null 2>&1 &

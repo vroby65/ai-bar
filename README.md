@@ -168,6 +168,12 @@ The grid button in the header tiles the normal, non-minimized windows on
 the monitor of the focused window in a spiral layout. It starts top-to-bottom in
 a tall work area and uses the panel monitor when no external window is focused.
 
+It leaves 5 px between adjacent windows and respects reserved desktop space.
+Drag anywhere along the gap between tiles to resize both sides together. The
+divider is invisible and the pointer changes to a resize cursor over the gap.
+A split can only move as far as the windows' minimum sizes allow. If you move, minimize, or close
+a tiled window, click the grid button again to tile the remaining windows.
+
 On X11, AI-bar launches `sshserver` in the XEmbed tray. Its icon is green when the
 service or its activation socket is active and gray when both are off, OpenSSH is
 missing, or its status is unavailable. Left-click for the Start and Stop controls
@@ -227,6 +233,10 @@ The embedded tray supports XApp icons and, in X11 sessions, XEmbed icons. Applet
 ## LightDM/Openbox session
 
 The session is installed by `install.sh`. Log out of the graphical session, select `AI Bar Openbox` in the LightDM session chooser, and log in. The installer enables the GNOME Keyring user socket so the login keyring can be unlocked by LightDM; after installing, log out and back in for this to take effect. The launcher finds the command installed by `pipx`, loads the application code from the repository checkout, and uses `~/.config/ai-bar/config.json`. Keep the checkout in the same path while testing. Window decorations use the bundled `Aura Midnight` Openbox theme, copied to `~/.themes` by the installer; an existing `~/.config/openbox/rc.xml` is left untouched.
+
+Before starting applications, the session updates the D-Bus and systemd activation
+environment with its display and desktop, then asks systemd to restart the GTK
+desktop portals. The bar and Openbox start without waiting for the portals.
 
 ## Verification
 
