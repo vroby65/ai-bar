@@ -2193,24 +2193,36 @@ class ClockLayoutTests(unittest.TestCase):
                 read_data="cpu 30 0 10 60 0 0 0 0 5 0\n"
             )) as stat,
             patch("ai_bar.app.Path.read_text",
-                  return_value="MemTotal: 1000 kB\nMemAvailable: 600 kB\n") as meminfo,
-            patch("ai_bar.app.shutil.disk_usage", return_value=(110, 75, 25)) as disk_usage,
+                  return_value="MemTotal: 20971520 kB\nMemAvailable: 12582912 kB\n") as meminfo,
+            patch("ai_bar.app.shutil.disk_usage",
+                  return_value=(440 << 30, 300 << 30, 100 << 30)) as disk_usage,
+            patch("ai_bar.app.os.cpu_count", return_value=8),
             patch("ai_bar.app.GLib.timeout_add_seconds", return_value=42) as timeout,
             patch("ai_bar.app.GLib.source_remove") as remove,
         ):
             group = window._build_launcher_group({"title": "Tools"})
             try:
                 header = group.get_children()[0]
-                self.assertEqual([label.get_text() for label in header.get_children()],
-                                 ["Tools", "CPU —", "RAM 40%", "Disco 75%"])
+                title, cpu, ram, disk = header.get_children()
+                self.assertEqual([label.get_text() for label in (title, cpu, ram, disk)],
+                                 ["Tools", "CPU —", "RAM 40% · 8.0\xa0GiB",
+                                  "DISC 75% · 300.0\xa0GiB"])
+                self.assertTrue(ram.get_style_context().has_class("resource-low"))
+                self.assertTrue(disk.get_style_context().has_class("resource-medium"))
                 interval, refresh = timeout.call_args.args
                 self.assertEqual(interval, 2)
                 stat.return_value.readline.return_value = "cpu 45 0 15 135 5 0 0 0 10 0\n"
-                meminfo.return_value = "MemTotal: 1000 kB\nMemAvailable: 450 kB\n"
-                disk_usage.return_value = (110, 80, 20)
+                meminfo.return_value = "MemTotal: 20971520 kB\nMemAvailable: 7340032 kB\n"
+                disk_usage.return_value = (440 << 30, 360 << 30, 40 << 30)
                 self.assertTrue(refresh())
-                self.assertEqual([label.get_text() for label in header.get_children()],
-                                 ["Tools", "CPU 20%", "RAM 55%", "Disco 80%"])
+                self.assertEqual([label.get_text() for label in (cpu, ram, disk)],
+                                 ["CPU 20% · 1.6 core", "RAM 65% · 13.0\xa0GiB",
+                                  "DISC 90% · 360.0\xa0GiB"])
+                self.assertTrue(cpu.get_style_context().has_class("resource-low"))
+                self.assertTrue(ram.get_style_context().has_class("resource-medium"))
+                self.assertFalse(ram.get_style_context().has_class("resource-low"))
+                self.assertTrue(disk.get_style_context().has_class("resource-high"))
+                self.assertFalse(disk.get_style_context().has_class("resource-medium"))
                 disk_usage.assert_called_with("/")
             finally:
                 group.destroy()

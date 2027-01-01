@@ -78,8 +78,10 @@ the desktop application menu or a terminal opened by Openbox.
 
 ## Usage
 
-The Tools heading shows CPU utilization, RAM usage, and used disk space on the
-root filesystem (`/`). The percentages refresh every two seconds.
+The Tools heading shows CPU, RAM, and DISC usage as percentages and quantities.
+The CPU quantity is the equivalent number of logical cores in use. DISC
+measures the root filesystem (`/`). Readings refresh every two seconds and
+turn yellow at 60% and red at 85%. Lower readings are green.
 
 After installation:
 

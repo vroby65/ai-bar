@@ -1189,6 +1189,18 @@ CSS = """
   margin-top: 2px;
 }
 
+.resource-usage.resource-low {
+  color: #8bd49c;
+}
+
+.resource-usage.resource-medium {
+  color: #f4bf75;
+}
+
+.resource-usage.resource-high {
+  color: #ff6b6b;
+}
+
 button {
   background-color: #45a9e6;
   background-image: none;
@@ -2590,9 +2602,9 @@ class AiBarWindow(Gtk.Window):
     def _add_resource_indicators(self, header: NaturalWrapBox) -> None:
         labels = []
         for name, tooltip in (
-            ("CPU", "Utilizzo della CPU"),
+            ("CPU", "Utilizzo della CPU e numero equivalente di core logici occupati"),
             ("RAM", "Memoria RAM occupata"),
-            ("Disco", "Spazio occupato sul filesystem di sistema (/)"),
+            ("DISC", "Spazio occupato sul filesystem di sistema (/)"),
         ):
             label = Gtk.Label(xalign=0, width_chars=len(name) + 5)
             label.set_tooltip_text(tooltip)
@@ -2601,18 +2613,19 @@ class AiBarWindow(Gtk.Window):
             labels.append((name, label))
 
         previous_cpu = None
+        cpu_count = os.cpu_count() or 1
 
         def refresh() -> bool:
             nonlocal previous_cpu
             with Path("/proc/stat").open() as stat:
                 cpu = [int(value) for value in stat.readline().split()[1:9]]
             total, idle = sum(cpu), cpu[3] + cpu[4]
-            cpu_usage = "—"
+            cpu_usage = None
             if previous_cpu is not None:
                 total_delta = total - previous_cpu[0]
                 idle_delta = idle - previous_cpu[1]
                 if total_delta > 0:
-                    cpu_usage = f"{min(1, max(0, 1 - idle_delta / total_delta)):.0%}"
+                    cpu_usage = min(1, max(0, 1 - idle_delta / total_delta))
             previous_cpu = total, idle
 
             memory = dict(
@@ -2620,14 +2633,29 @@ class AiBarWindow(Gtk.Window):
             )
             total_ram = int(memory["MemTotal"].split()[0])
             available_ram = int(memory["MemAvailable"].split()[0])
+            used_ram = total_ram - available_ram
             _total_disk, used_disk, free_disk = shutil.disk_usage("/")
+            size_flags = GLib.FormatSizeFlags.IEC_UNITS
             usage = (
-                cpu_usage,
-                f"{1 - available_ram / total_ram:.0%}",
-                f"{used_disk / (used_disk + free_disk):.0%}",
+                (cpu_usage, f"{cpu_usage * cpu_count:.1f} core" if cpu_usage is not None else ""),
+                (used_ram / total_ram, GLib.format_size_full(used_ram * 1024, size_flags)),
+                (used_disk / (used_disk + free_disk), GLib.format_size_full(used_disk, size_flags)),
             )
-            for (name, label), value in zip(labels, usage):
-                label.set_text(f"{name} {value}")
+            for (name, label), (fraction, quantity) in zip(labels, usage):
+                style = label.get_style_context()
+                for level in ("resource-low", "resource-medium", "resource-high"):
+                    style.remove_class(level)
+                if fraction is None:
+                    label.set_text(f"{name} —")
+                    continue
+                percent = round(fraction * 100)
+                label.set_text(f"{name} {percent}% · {quantity}")
+                if percent >= 85:
+                    style.add_class("resource-high")
+                elif percent >= 60:
+                    style.add_class("resource-medium")
+                else:
+                    style.add_class("resource-low")
             return True
 
         refresh()
