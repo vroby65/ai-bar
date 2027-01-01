@@ -274,6 +274,7 @@ class PackagingTests(unittest.TestCase):
                     ),
                     "systemctl": (
                         'printf "systemctl:%s\\n" "$*" >> "$EVENTS"\n'
+                        'if [ "$2" != "--no-block" ]; then exec sleep 15; fi\n'
                         'exit "$RESTART_STATUS"\n'
                     ),
                     "ai-bar": 'echo ai-bar >> "$EVENTS"\ntouch "$AI_BAR_READY_FILE"\nsleep 5\n',
@@ -305,7 +306,7 @@ class PackagingTests(unittest.TestCase):
                 ]
                 if update_status == 0:
                     expected.append(
-                        "systemctl:--user try-restart xdg-desktop-portal-gtk.service "
+                        "systemctl:--user --no-block restart xdg-desktop-portal-gtk.service "
                         "xdg-desktop-portal.service"
                     )
                 self.assertEqual(events.read_text().splitlines(), expected + ["ai-bar", "openbox"])

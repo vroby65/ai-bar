@@ -27,6 +27,7 @@ from ai_bar.app import (
     ToolNotebook,
     VolumeState,
     RecordingAreaSelector,
+    SpiralTiling,
     WindowInfo,
     Wnck,
     X,
@@ -55,6 +56,7 @@ from ai_bar.app import (
     same_origin,
     set_system_muted,
     set_system_volume,
+    spiral_layout,
     spiral_rectangles,
     terminal_argv,
     terminal_session_key,
@@ -1333,6 +1335,53 @@ class ClockLayoutTests(unittest.TestCase):
             ],
         )
 
+    def test_dragging_first_spiral_divider_resizes_both_sides(self):
+        area = SimpleNamespace(x=400, y=0, width=800, height=600)
+        minimums = [(200, 80), (260, 100), (160, 120)]
+        rectangles, dividers = spiral_layout(area, area, minimums, {0: 0.9})
+
+        self.assertEqual(rectangles, [
+            (405, 5, 525, 590),
+            (935, 5, 260, 292),
+            (935, 302, 260, 293),
+        ])
+        self.assertEqual(dividers[0].geometry, (930, 5, 5, 590))
+        self.assertEqual(dividers[0].limits, (200, 525))
+
+    def test_dragging_an_inner_spiral_divider_preserves_outer_split(self):
+        area = SimpleNamespace(x=0, y=0, width=600, height=800)
+        rectangles, dividers = spiral_layout(area, area, [(100, 100)] * 3, {1: 0.7})
+
+        self.assertEqual(rectangles, [
+            (5, 5, 590, 392),
+            (185, 402, 410, 393),
+            (5, 402, 175, 393),
+        ])
+        self.assertEqual(dividers[1].geometry, (180, 402, 5, 393))
+        self.assertEqual(dividers[1].direction, 2)
+
+    @unittest.skipIf(xlib_display is None, "python-xlib not available")
+    def test_spiral_dividers_accept_input_along_the_full_gap_without_drawing(self):
+        panel = Gtk.Window()
+        panel.own_xid = 99
+        panel.wnck_screen = Mock()
+        panel.wnck_screen.get_active_window.return_value = None
+        panel._place_spiral_window = Mock()
+        panel.show()
+        self.addCleanup(panel.destroy)
+        area = SimpleNamespace(x=0, y=0, width=800, height=600)
+        windows = [Mock() for _ in range(3)]
+        with patch("ai_bar.app.spiral_minimum_sizes", return_value=[(80, 60)] * 3):
+            tiling = SpiralTiling(panel, windows, area, area, 15)
+        panel.spiral_tiling = tiling
+        self.addCleanup(tiling.destroy)
+        tiling.start()
+        for handle, divider in zip(tiling.handles, tiling.dividers):
+            with self.subTest(direction=divider.direction):
+                info = handle.get_geometry()
+                self.assertEqual((info.x, info.y, info.width, info.height), divider.geometry)
+                self.assertEqual(handle.get_attributes().win_class, X.InputOnly)
+
     def test_spiral_tiling_moves_only_normal_windows_on_the_panel_monitor(self):
         class Window:
             def __init__(self, xid, geometry, *, minimized=False, state=0):
@@ -1393,7 +1442,11 @@ class ClockLayoutTests(unittest.TestCase):
             WindowState=SimpleNamespace(MAXIMIZED_HORIZONTALLY=1, MAXIMIZED_VERTICALLY=2),
         )
 
-        with patch("ai_bar.app.Wnck", wnck), patch("ai_bar.app.GLib.timeout_add") as timeout_add:
+        with (
+            patch("ai_bar.app.Wnck", wnck),
+            patch("ai_bar.app.Gdk.Display.get_default", return_value=None),
+            patch("ai_bar.app.GLib.timeout_add") as timeout_add,
+        ):
             window._tile_windows_spiral()
             topmost.unmaximize.assert_called_once()
             topmost.set_geometry.assert_not_called()
